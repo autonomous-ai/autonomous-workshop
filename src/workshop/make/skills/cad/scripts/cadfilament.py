@@ -185,6 +185,7 @@ MATERIALS: dict[str, dict[str, str]] = {
         "sakura pink": "#F2B8C6",       # sakura-pink
         "rose pink": "#E58FAA",         # rose-pink
         "stone grey": "#8F9190",        # stone-grey
+        "maroon red": "#9D2235",        # maroon-red
     },
 }
 

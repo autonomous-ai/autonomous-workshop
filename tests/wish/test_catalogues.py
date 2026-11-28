@@ -136,6 +136,13 @@ class CatalogueTest(unittest.TestCase):
         self.assertEqual((filaments["jade"].hex, filaments["jade"].kind), ("#3f9a85", "opaque"))
         self.assertEqual((filaments["mint"].hex, filaments["mint"].kind), ("#a3d9c3", "opaque"))
 
+    def test_the_packaged_seed_holds_the_new_york_brick_red(self):
+        # Owner, 2026-11-28: Bambu Lab PLA Basic Maroon Red 10205 for the New York kit's brick.
+        filaments = load_catalogues().filaments
+        self.assertEqual(
+            (filaments["maroon-red"].hex, filaments["maroon-red"].kind), ("#9d2235", "opaque")
+        )
+
     def test_the_packaged_seed_holds_the_toadstool_red(self):
         # Owner, 2026-10-30: scarlet red added for the toadstool headphone stand.
         filaments = load_catalogues().filaments
