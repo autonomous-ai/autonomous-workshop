@@ -1110,6 +1110,115 @@ checked, and the obstacles never stand in for the Part.
   run. The kernel's offset is not deterministic between processes. That
   is a separate open defect, #395, not decided here. This amendment removes only the wall clock from the verdict.
 
+## Amendment 2026-11-28 (later): a press shrink is made in a canonical child (#395)
+
+- **Problem.** The same bytes gave different press shrinks in different
+  processes, and Kyoto's Gion Canal tree verdict followed them (FAIL at
+  S74 L11-roof-1#1 in one run, PASS in the next, above).
+- **Cause (measured).** OCCT 7.9 hashes a `TopoDS_Shape` by the address
+  of its `TShape`. BRepOffset and the boolean operations keep shapes in
+  `NCollection` maps, and they visit them in hash order. The order of an
+  offset's faces, edges and intersections therefore follows the heap
+  layout of the process, and that layout differs between runs of one
+  command. Address-space randomisation moves it, and so does every string
+  in `argv` and the environment. `import build123d` draws random bytes
+  (Python's `random`, SciPy, and libexpat's hash salt while fontconfig
+  parses `/etc/fonts`) and allocates by them. Everything the tree process
+  did first (the #394 cache, the sweeps, earlier Parts) moves it further.
+  With the random bytes fixed, `import build123d` left the same heap.
+  With only OCP imported, a shape read from a file, a fixed environment
+  and randomisation off, L11-roof-1#1's offset gave the same bytes in ten
+  processes. The tree process had given three outcomes: "Null
+  TopoDS_Shape", a 0 mm3 solid and a -2e-9 mm3 one. Threads, TBB,
+  `MMGT_CLEAR` and the allocator were ruled out. OCCT's offset is not
+  wrong, only order-dependent, and Workshop cannot change OCCT's hashing.
+- **Rule: every kernel operation a press shrink reads runs in a fresh
+  canonical child.** `make-round/scripts/kit_kernel.py` holds them:
+  - the offset, by either join, with its `smaller` check;
+  - the crop of an obstacle to a sweep (`crop_to_sweep`);
+  - the cut of a press window;
+  - the boolean shrink and its deep-point guard (`eroded`).
+
+  How the child runs:
+  - `kit_tree._kernel` writes the shape's BREP and a job file into an
+    empty temporary folder;
+  - it runs `python -s -P -c <kit_kernel source>` there, with a fixed
+    environment (`KERNEL_ENV`), address-space randomisation off and no
+    inherited files, and reads the result back;
+  - the child imports only OCP and the standard library. The same bytes
+    in give the same bytes out, whatever the tree process did before.
+
+  Timeouts and failures:
+  - the sharp join keeps its `PRESS_OFFSET_SECONDS` alarm;
+  - a child that is timed out or killed from outside (#396) raises
+    `OffsetInterrupted`. For the arc join or a crop, that now makes the
+    press UNVERIFIED instead of a refusal;
+  - a crash or a nonzero exit is a refusal, as before.
+
+  Each window's box is moved outward to the next half point of a
+  0.001 mm grid, (k + 1/2) times `PRESS_WINDOW_GRID_MM`. A last-digit
+  difference in a measured overlap then picks the same window. The half
+  keeps a window's cut off the Part's faces, which a design puts on whole
+  thousandths. On whole points, Kyoto's S28 cut lay on a wall's own face,
+  and the offset of that piece was invalid. An offset is also read back
+  from the file the child writes, and one that does not come back valid
+  with the same volume is not taken.
+- **Rule: a shrink is solids, each of positive volume.** An offset whose
+  result holds no solid, or a solid of zero or negative volume, is not
+  taken. Its size is measured over its solids. A closed shell has a
+  volume too, and so does a compound of a piece and a -5e-14 mm3 sliver
+  (Kyoto S98 and S107). No sweep can take either one ("motion operand
+  contains no solid", "nonfinite or negative volume"). Such a shrink is
+  refused and goes to the windows or the boolean shrink, as a null
+  offset does.
+- **Rule: a shrink that loses more than a skin is not taken.** An inward
+  offset by `d` removes only the points within `d` of the faces. That is
+  about the area by `d`, plus at most a concave edge's length by d²·π/2.
+  A shrink must therefore keep at least its body's volume less
+  `PRESS_SKIN_FACTOR` (2) times its area by `d`.
+  - L11-roof-1#1 came back as a valid 0 mm3 solid that passed `smaller`,
+    and its sweep could then not be measured. Such a shrink is now
+    refused.
+  - The press is then shrunk in windows or by the boolean shrink, the same
+    path a null offset takes, so no obstacle is swept looser.
+  - A thin sheet is still taken, even though a true offset almost empties
+    it.
+- **Unchanged.** Both sides of a press, `PRESS_INSIDE_MM3`, the 0.001 mm3
+  limits, `PRESS_OFFSET_SECONDS`, the #394 cache, and the operations
+  themselves: the child makes the same OCCT calls with the same
+  tolerances. The sweeps, the overlap measure and a window's rest cut stay
+  in the tree process; they were the same in every Kyoto run.
+- **Evidence.** `tests/make/test_kit_tree_kernel_determinism.py` pins the
+  child:
+  - its fixed environment, arguments and empty folder, randomisation off,
+    and its imports;
+  - each operation giving the same bytes twice around a parent whose heap
+    moved;
+  - the crop's cache and early outs, and the window grid.
+
+  `test_kit_tree_press_seat.py` covers the skin rule.
+- **Kyoto evidence (2026-11-28).** These were run on two copies of the
+  sealed Proof with `kit_tree --component gion-canal` at one thread. Copy B
+  had a different `PYTHONHASHSEED`, a different environment and a
+  different path.
+  - L11-roof-1#1 by both joins, in ten separate processes, each with its
+    own seed, environment size and argument length: the same outcome
+    every time, "no valid smaller solid". The 0 mm3 shrink is refused by
+    the skin rule.
+  - Each pair of full runs wrote byte-identical reports for A and B, at
+    every stage of this change.
+  - The first two pairs exposed the whole-thousandth window cut (12
+    failures), then shells and slivers taken as shrinks (11, then 3).
+    Each defect failed the same way in both runs.
+  - Final code: PASS for A and B, with 0 failures and 0 unverified across
+    145 sequences and 128 presses, all PASS. The reports are byte-identical
+    (3.4 h each).
+  - Against main's PASS run, 13 presses took another route:
+    - 10 sides now go to windows (7 Parts and 3 obstacle sets), because
+      the stricter rules refuse their whole shrink;
+    - 3 obstacle sets take a whole offset where main's in-process offset
+      happened to be null. It passes every check above.
+
 ## Not decided here
 
 - The gate and fit constants are the Amsterdam project's, set by the owner

@@ -28,7 +28,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.make.test_kit_tree import kit_tree
+from tests.make.test_kit_tree import kit_kernel, kit_tree
 from tests.wish.test_assembly_tree import _step  # noqa: F401 - the contract tests' helpers stay importable
 from workshop.wish import assembly_tree as host_tree
 
@@ -158,16 +158,10 @@ class PressTest(unittest.TestCase):
     def test_an_obstacle_the_kernel_cannot_join_sharp_takes_the_stricter_arc_join(self):
         from unittest import mock
 
-        import build123d
-
-        real = build123d.offset
-
         def no_sharp(*args, **kwargs):
-            if kwargs.get("kind") == build123d.Kind.INTERSECTION:
-                raise RuntimeError("offset Error")
-            return real(*args, **kwargs)
+            raise RuntimeError("offset Error")
 
-        with mock.patch.object(build123d, "offset", no_sharp):
+        with mock.patch.object(kit_tree, "_isolated_offset", no_sharp):
             # the arc join rounds the socket's corners: the 4.1 peg's corners still bite at 0.06
             report = check(self.parts(), press=0.06, refuse_offset="input")
             self.assertEqual((report["presses"][0]["obstacles"], report["presses"][0]["verdict"]), ("offset", "FAIL"))
@@ -546,10 +540,12 @@ class PressErodeTest(unittest.TestCase):
             def Shape(self):
                 return self.shape
 
+        # The shrink runs in kit_kernel's child (#395): its booleans are
+        # patched where they run, in kit_kernel.erode.
         with mock.patch("OCP.BRepAlgoAPI.BRepAlgoAPI_Common", Empty):
-            kept, error = Built([]).eroded(self.Box(4, 4, 4), 0.1)
-        self.assertIsNone(kept)
-        self.assertIn("drops a point", error)
+            result = kit_kernel.erode(self.Box(4, 4, 4).wrapped, self.erode_job(0.1))
+        self.assertFalse(result["ok"])
+        self.assertIn("drops a point", result["reason"])
 
     def test_a_boolean_the_kernel_reports_failed_is_refused(self):
         from unittest import mock
@@ -562,9 +558,26 @@ class PressErodeTest(unittest.TestCase):
                 return False
 
         with mock.patch("OCP.BRepAlgoAPI.BRepAlgoAPI_Common", Failed):
+            result = kit_kernel.erode(self.Box(4, 4, 4).wrapped, self.erode_job(0.1))
+        self.assertFalse(result["ok"])
+        self.assertIn("boolean fails", result["reason"])
+
+    def test_a_shrink_the_child_refuses_is_a_refusal(self):
+        # what kit_kernel reports comes back as eroded's reason
+        from unittest import mock
+
+        with mock.patch.object(kit_tree, "_kernel", return_value=({"ok": False, "reason": "the kernel's boolean "
+                                                                   "fails"}, [])):
+            self.assertEqual(Built([]).eroded(self.Box(4, 4, 4), 0.1), (None, "the kernel's boolean fails"))
+        with mock.patch.object(kit_tree, "_kernel", side_effect=RuntimeError("child status 11")):
             kept, error = Built([]).eroded(self.Box(4, 4, 4), 0.1)
         self.assertIsNone(kept)
-        self.assertIn("boolean fails", error)
+        self.assertIn("boolean fails: child status 11", error)
+
+    @staticmethod
+    def erode_job(depth):
+        return {"depth": depth, "samples": kit_tree.PRESS_ERODE_SAMPLES, "same": kit_tree.PRESS_ERODE_SAME,
+                "curved": kit_tree.PRESS_ERODE_CURVED}
 
     def test_windows_the_kernel_cannot_sweep_as_one_sweep_solid_by_solid(self):
         Box, Pos = self.Box, self.Pos
@@ -607,8 +620,9 @@ class PressErodeTest(unittest.TestCase):
 
     def test_a_thin_part_has_no_deep_point_to_miss(self):
         # a 0.15 mm sheet is wholly within 0.1 of its faces: an empty shrink is right
-        self.assertIsNone(kit_tree._deep_point_missing(self.Box(4, 4, 0.15), [], 0.1))
-        self.assertIsNotNone(kit_tree._deep_point_missing(self.Box(4, 4, 4), [], 0.1))
+        samples = kit_tree.PRESS_ERODE_SAMPLES
+        self.assertIsNone(kit_kernel._deep_point_missing(self.Box(4, 4, 0.15).wrapped, [], 0.1, samples))
+        self.assertIsNotNone(kit_kernel._deep_point_missing(self.Box(4, 4, 4).wrapped, [], 0.1, samples))
 
 
 class PressTwoSidedTest(unittest.TestCase):
@@ -743,18 +757,14 @@ class PressTwoSidedTest(unittest.TestCase):
         import time
         from unittest import mock
 
-        import build123d
-
-        real = build123d.offset
-
-        def stalling(shape, *args, **kwargs):
-            if kwargs.get("kind") == build123d.Kind.INTERSECTION:
-                time.sleep(60)
-            return real(shape, *args, **kwargs)
-
+        # The join runs in kit_kernel's child (#395): the child's own source
+        # stalls on the sharp join and runs the real kernel otherwise.
+        stalling = ("import json, time\n"
+                    "if json.load(open('job.json')).get('join') == 'intersection':\n"
+                    "    time.sleep(60)\n") + kit_tree._kernel_source()
         started = time.monotonic()
-        with mock.patch.object(build123d, "offset", side_effect=stalling), \
-                mock.patch.dict(kit_tree._isolated_offset.__globals__, {"PRESS_OFFSET_SECONDS": 1}):
+        with mock.patch.dict(kit_tree._isolated_offset.__globals__, {"PRESS_OFFSET_SECONDS": 1,
+                                                                      "_KERNEL_SOURCE": stalling}):
             verdict, report = self.verdict(self.peg(0.5, 0.1))
         self.assertEqual(verdict, "PASS", report["failures"])
         self.assertLess(time.monotonic() - started, 30)
@@ -778,9 +788,45 @@ class PressTwoSidedTest(unittest.TestCase):
 
     def test_a_shrink_outside_its_body_is_not_smaller(self):
         Box, Pos = self.Box, self.Pos
-        whole = Box(10, 10, 10)
-        self.assertIsNotNone(kit_tree._smaller(Box(9, 9, 9), whole))
-        self.assertIsNone(kit_tree._smaller(Pos(1, 0, 0) * Box(9, 9, 9), whole))
+        whole = Box(10, 10, 10).wrapped
+        inside = kit_tree.PRESS_INSIDE_MM3
+        self.assertTrue(kit_kernel.smaller(Box(9, 9, 9).wrapped, whole, inside))
+        self.assertFalse(kit_kernel.smaller((Pos(1, 0, 0) * Box(9, 9, 9)).wrapped, whole, inside))
+        self.assertFalse(kit_kernel.smaller(Box(11, 11, 11).wrapped, whole, inside))
+
+    def test_a_shrink_with_no_solid_is_not_smaller(self):
+        # #395: a closed shell has a volume, but no sweep can take it
+        # (Kyoto S98 L18-sorin-top#1: "motion operand contains no solid")
+        Box = self.Box
+        whole = Box(10, 10, 10).wrapped
+        shell = Box(9.8, 9.8, 9.8).shells()[0].wrapped
+        self.assertGreater(kit_kernel.volume(shell), 0)
+        self.assertFalse(kit_kernel.smaller(shell, whole, kit_tree.PRESS_INSIDE_MM3))
+        self.assertTrue(kit_kernel.smaller(Box(9.8, 9.8, 9.8).wrapped, whole, kit_tree.PRESS_INSIDE_MM3))
+
+    def test_a_shrink_holding_a_solid_of_no_positive_volume_is_not_smaller(self):
+        # #395: Kyoto S107's window offset gave its piece and a -5e-14 mm3
+        # sliver; the sweep refuses a solid of negative volume
+        Box, Pos = self.Box, self.Pos
+        whole = Box(10, 10, 10).wrapped
+        sliver = (Pos(3, 3, 3) * Box(0.01, 0.01, 0.01)).wrapped.Reversed()
+        self.assertLess(kit_kernel.volume(sliver), 0)
+        both = kit_kernel.compound([Box(9.8, 9.8, 9.8).wrapped, sliver])
+        self.assertFalse(kit_kernel.smaller(both, whole, kit_tree.PRESS_INSIDE_MM3))
+
+    def test_a_shrink_that_removes_more_than_a_skin_is_not_smaller(self):
+        # #395: Kyoto's L11-roof-1#1 offset to a valid 0 mm3 solid
+        Box = self.Box
+        whole = Box(10, 10, 10).wrapped
+        inside, skin = kit_tree.PRESS_INSIDE_MM3, kit_tree.PRESS_SKIN_FACTOR
+        self.assertTrue(kit_kernel.smaller(Box(9.8, 9.8, 9.8).wrapped, whole, inside, 0.1, skin))
+        self.assertFalse(kit_kernel.smaller(Box(0.01, 0.01, 0.01).wrapped, whole, inside, 0.1, skin))
+        # 1000 - 2 * 600 * 0.1 = 880 mm3 is the least kept
+        self.assertTrue(kit_kernel.smaller(Box(9.6, 9.6, 9.6).wrapped, whole, inside, 0.1, skin))
+        self.assertFalse(kit_kernel.smaller(Box(9.5, 9.5, 9.5).wrapped, whole, inside, 0.1, skin))
+        # a thin sheet loses nearly all of itself to a true offset: still taken
+        sheet = Box(10, 10, 0.3).wrapped
+        self.assertTrue(kit_kernel.smaller(Box(9.8, 9.8, 0.1).wrapped, sheet, inside, 0.1, skin))
 
 
 if __name__ == "__main__":

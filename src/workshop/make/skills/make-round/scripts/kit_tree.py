@@ -216,6 +216,11 @@ JOINT_GAP_MM = 0.3           # a face this close to what it joins is a joint fac
 # order, and the longest side of one window before it is split into tiles.
 PRESS_LOCAL_MARGINS_MM = (0.3, 0.15, 0.6)
 PRESS_LOCAL_TILE_MM = 8.0
+# Each overlap box's corners move out to a half point of this grid before
+# it becomes a window (#395): windows only grow, so each still reaches past
+# its overlap by more than the press, float noise in a box picks no window,
+# and no cut lies on a face a design puts on a whole thousandth.
+PRESS_WINDOW_GRID_MM = 0.001
 # A sharp join still running after this many seconds is given up (#392).
 # The wall clock never picks a verdict (#396): the stricter arc join is
 # taken instead, and a press that then passes passes (the sharp join holds
@@ -223,6 +228,11 @@ PRESS_LOCAL_TILE_MM = 8.0
 # rerun, never a geometric failure.
 PRESS_OFFSET_SECONDS = 120
 PRESS_INSIDE_MM3 = 1e-5     # a shrink holding more outside its body is not taken (#392)
+# Nor one that removes more than this many times its body's area by the
+# press (#395): an inward offset removes only a skin about area by press
+# thick, so a valid 0 mm3 solid the kernel returns is not taken either. A
+# refused offset is shrunk in windows or by booleans, never swept looser.
+PRESS_SKIN_FACTOR = 2.0
 # How long one tree check may take: a Component's tree, an assembly's or
 # the final one. Its time grows with its insertions, each a sweep, and a
 # press input's more, held on both sides by shrunk solids (#392): Kyoto's
@@ -1540,53 +1550,147 @@ def check_assembly(plan: Plan, geometry, nozzle: float, *, reconcile_all: bool =
     return report
 
 
-def _isolated_offset(shape, depth: float, kind):
-    """``shape`` offset inward by ``depth`` in a forked child (#392). The
-    kernel's intersection join crashes the process on some solids (Kyoto
-    S13's obstacles) and never finishes on others (Kyoto S61's); in a
-    child that crash is a refused offset, and the caller takes the
-    stricter arc join, instead of ending the round. A join still running
-    after PRESS_OFFSET_SECONDS, or a child killed from outside, raises
-    OffsetInterrupted: the caller takes the arc join too, but marks the
-    outcome as decided by the wall clock (#396)."""
+# Each kernel operation a press shrink depends on runs in a fresh canonical
+# process (#395): kit_kernel.py's bytes, run by this interpreter with these
+# arguments, this environment, an empty working directory and address-space
+# randomisation off. OCCT walks its maps of shapes in the order of their
+# addresses, so in a process with any other history the same bytes can
+# offset, fail or give a degenerate solid; in this one they always give the
+# same outcome. See kit_kernel.py.
+KERNEL_FILE = "kit_kernel.py"
+KERNEL_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "LC_CTYPE": "C.UTF-8",   # set, so Python's locale coercion adds nothing
+    "PYTHONHASHSEED": "0",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONNOUSERSITE": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "WORKSHOP_OCC_THREADS": "1",
+}
+_ADDR_NO_RANDOMIZE = 0x0040000
+_PR_SET_PDEATHSIG = 1
+
+
+def _kernel_source() -> str:
+    cached = globals().get("_KERNEL_SOURCE")
+    if cached is None:
+        cached = (Path(__file__).resolve().parent / KERNEL_FILE).read_text(encoding="utf-8")
+        globals()["_KERNEL_SOURCE"] = cached
+    return cached
+
+
+def _canonical_child() -> None:  # pragma: no cover - runs in the child before exec
+    """Address-space randomisation off, and the child ends with its parent."""
+
+    import ctypes
+    import signal
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        current = libc.personality(0xFFFFFFFF)
+        if current != -1:
+            libc.personality(current | _ADDR_NO_RANDOMIZE)
+        libc.prctl(_PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0)
+    except Exception:  # noqa: BLE001 - without them the job still runs, as before
+        pass
+
+
+def _kernel(op: str, shape, job: dict, timeout: float | None = None):
+    """``op`` of kit_kernel.py on ``shape`` in a fresh canonical process:
+    ``(result, shapes)``, the result document and its output shapes in
+    order. A child ended by its ``timeout`` or by a signal from outside
+    raises OffsetInterrupted (no fact about the shape, #396); a child that
+    crashes or exits nonzero raises RuntimeError (the kernel refused)."""
 
     import os
-    import signal
+    import shutil
+    import subprocess
     import tempfile
 
-    from build123d import export_brep, import_brep, offset
+    from build123d import export_brep, import_brep
 
-    handle, path = tempfile.mkstemp(suffix=".brep")
-    os.close(handle)
+    folder = tempfile.mkdtemp(prefix="kit-kernel-")
     try:
-        child = os.fork()
-        if child == 0:  # pragma: no cover - runs in the child, which reports only by its exit status
-            import faulthandler
-
-            faulthandler.disable()  # a crash here is reported by the status alone
-            signal.signal(signal.SIGALRM, signal.SIG_DFL)
-            signal.alarm(PRESS_OFFSET_SECONDS)  # a join the kernel never finishes is refused too
-            code = 1
-            try:
-                code = 0 if export_brep(offset(shape, amount=-depth, kind=kind), path) is not False else 1
-            except BaseException:  # noqa: BLE001 - any failure is a refusal
-                code = 1
-            os._exit(code)
-        _pid, status = os.waitpid(child, 0)
-        if os.WIFSIGNALED(status) and os.WTERMSIG(status) in _INTERRUPTING_SIGNALS:
-            # Its alarm, or a kill from outside: the wall clock or the
-            # machine ended it, not the kernel (#396).
-            raise OffsetInterrupted("the kernel's offset did not finish (signal %d)" % os.WTERMSIG(status))
-        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-            raise RuntimeError("the kernel's offset failed (child status %d)" % status)
-        return import_brep(path)
+        if export_brep(shape, os.path.join(folder, "in.brep")) is False:
+            raise RuntimeError("the kernel cannot write the shape")
+        with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as handle:
+            json.dump(dict(job, op=op), handle, sort_keys=True)
+        env = dict(KERNEL_ENV)
+        if os.environ.get("LD_LIBRARY_PATH"):
+            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+        child = subprocess.Popen([sys.executable, "-s", "-P", "-c", _kernel_source()], cwd=folder, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 close_fds=True, preexec_fn=_canonical_child)
+        try:
+            status = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise OffsetInterrupted("the kernel's %s did not finish in %gs" % (op, timeout)) from None
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+        if status < 0 and -status in _INTERRUPTING_SIGNALS:
+            # A kill from outside: the machine ended it, not the kernel (#396).
+            raise OffsetInterrupted("the kernel's %s did not finish (signal %d)" % (op, -status))
+        if status != 0:
+            raise RuntimeError("the kernel's %s failed (child status %d)" % (op, status))
+        with open(os.path.join(folder, "result.json"), encoding="utf-8") as handle:
+            result = json.load(handle)
+        shapes = [import_brep(os.path.join(folder, name)) for name in result.get("outputs", [])]
+        return result, shapes
     finally:
-        os.unlink(path)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _offset_child(shape, depth: float, sharp: bool):
+    """``shape`` offset inward by ``depth`` in a canonical child (#395),
+    taken only when it is one valid solid, smaller than ``shape`` and inside
+    it (kit_kernel's ``smaller``): the shape, or None. A refusal or a crash
+    raises RuntimeError; a sharp join still running after
+    PRESS_OFFSET_SECONDS, or a child killed from outside, OffsetInterrupted."""
+
+    result, shapes = _kernel("offset", shape, {"depth": float(depth), "join": "intersection" if sharp else "arc",
+                                               "inside_mm3": PRESS_INSIDE_MM3, "skin": PRESS_SKIN_FACTOR},
+                             timeout=PRESS_OFFSET_SECONDS if sharp else None)
+    if result.get("ok"):
+        return shapes[0]
+    if result.get("refused"):
+        raise RuntimeError(result.get("reason") or "the kernel refuses")
+    return None
+
+
+def _isolated_offset(shape, depth: float, kind):
+    """The sharp (intersection) join of ``shape`` by ``depth`` in its own
+    child (#392, #395): the shape, or None when it is no valid smaller solid.
+    The join crashes the process on some solids (Kyoto S13's obstacles) and
+    never finishes on others (Kyoto S61's): a crash, like a refusal, raises
+    RuntimeError and the caller takes the stricter arc join. A join still
+    running after PRESS_OFFSET_SECONDS, or a child killed from outside,
+    raises OffsetInterrupted: the caller takes the arc join too, but marks
+    the outcome as decided by the wall clock (#396)."""
+
+    from build123d import Kind
+
+    return _offset_child(shape, depth, kind == Kind.INTERSECTION)
+
+
+def _arc_offset(shape, depth: float):
+    """The arc join of ``shape`` by ``depth``, in a canonical child too
+    (#395): in this process the same bytes offset, fail or give a
+    degenerate solid by the process's history (Kyoto L11-roof-1#1)."""
+
+    return _offset_child(shape, depth, False)
 
 
 class OffsetInterrupted(RuntimeError):
-    """A sharp join that did not finish in PRESS_OFFSET_SECONDS, or whose
-    child was killed from outside: no fact about the shape (#396)."""
+    """A sharp join that did not finish in PRESS_OFFSET_SECONDS, or a kernel
+    child killed from outside: no fact about the shape (#396)."""
 
 
 def _interrupting_signals() -> frozenset:
@@ -1624,22 +1728,24 @@ def _brep_digest(shape) -> str:
     return hashlib.sha256(stream.getvalue()).hexdigest()
 
 
-def _smaller(shape, whole):
-    """``shape`` when it is one valid solid smaller than ``whole`` and
-    inside it, else None. The kernel's offset can return a valid, smaller
-    solid that fills a hole of ``whole`` (#392): its material outside
-    ``whole`` would be checked as an obstacle it is not."""
+def _sweep_window(boxes, margin: float = 1.0):
+    """check_motion's crop window: the box round every pose, grown by
+    ``margin``."""
 
-    valid = shape.is_valid() if callable(shape.is_valid) else shape.is_valid
-    if not (valid and 0 < shape.volume < whole.volume):
-        return None
-    try:
-        outside = shape - whole
-    except Exception:  # noqa: BLE001 - a shrink the kernel cannot compare is not taken
-        return None
-    if outside is not None and sum(part.volume for part in outside.solids()) > PRESS_INSIDE_MM3:
-        return None
-    return shape
+    lo = [min(getattr(b.min, a) for b in boxes) - margin for a in "XYZ"]
+    hi = [max(getattr(b.max, a) for b in boxes) + margin for a in "XYZ"]
+    return lo, hi
+
+
+def _outward(lo, hi, grid: float = PRESS_WINDOW_GRID_MM):
+    """A window's corners moved out to the next half-``grid`` point, (k + 1/2)
+    times ``grid``: a window only ever grows, and the kernel's last-digit
+    noise in an overlap's box no longer changes the window cut (#395). The
+    half keeps a cut off the Part's own faces, which a design puts on whole
+    thousandths: a cut on a face leaves the offset a sliver to fail on."""
+
+    return (tuple((math.floor(v / grid - 0.5 - 1e-9) + 0.5) * grid for v in lo),
+            tuple((math.ceil(v / grid - 0.5 + 1e-9) + 0.5) * grid for v in hi))
 
 
 class CadGeometry:
@@ -1860,7 +1966,7 @@ class CadGeometry:
         the input's corners sit. Where the kernel refuses that join, the arc
         join is taken: it leaves more material, so it is never looser."""
 
-        from build123d import Kind, Location, offset
+        from build123d import Location
 
         found = []
         cache = self.__dict__.setdefault("_offsets", {})
@@ -1877,7 +1983,7 @@ class CadGeometry:
                 key = _offset_key(base, depth, sharp)
                 outcome = cache.get(key) if key is not None else None
                 if outcome is None:
-                    outcome = self._offset(base, depth, sharp, Kind, offset)
+                    outcome = self._offset(base, depth, sharp)
                     if key is not None:
                         cache[key] = outcome
                 shape, refusal, timed = outcome
@@ -1895,25 +2001,34 @@ class CadGeometry:
         return found, None
 
     @staticmethod
-    def _offset(base, depth, sharp, Kind, offset):
+    def _offset(base, depth, sharp):
         """``base`` offset inward by ``depth``: ``(shape, None, timed)`` or
-        ``(None, reason, timed)`` whose ``%s`` takes the body's key.
+        ``(None, reason, timed)`` whose ``%s`` takes the body's key. Each
+        join runs in a canonical child (#395), so the outcome is the bytes'.
         ``timed`` is True when the sharp join ran out of time and the arc
-        join (or its refusal) stands in for it: then the outcome depends on
-        the wall clock, so no failure it leads to is a verdict (#396)."""
+        join (or its refusal) stands in for it, or a child was killed from
+        outside: then the outcome depends on the wall clock, so no failure
+        it leads to is a verdict (#396)."""
+
+        from build123d import Kind
 
         timed = False
         try:
             shape = None
             if sharp:
                 try:
-                    shape = _smaller(_isolated_offset(base, depth, Kind.INTERSECTION), base)
+                    shape = _isolated_offset(base, depth, Kind.INTERSECTION)
                 except OffsetInterrupted:
                     shape, timed = None, True
                 except Exception:  # noqa: BLE001 - the stricter arc join below decides
                     shape = None
             if shape is None:
-                shape = _smaller(offset(base, amount=-depth, kind=Kind.ARC), base)
+                try:
+                    shape = _arc_offset(base, depth)
+                except OffsetInterrupted:
+                    # The machine, not the kernel, ended it: decided by no fact.
+                    timed = True
+                    raise
         except Exception as exc:  # noqa: BLE001 - an offset the kernel refuses is a refusal
             return None, "the kernel refuses to offset %%s: %s" % str(exc).replace("%", "%%"), timed
         if shape is None:
@@ -1948,7 +2063,7 @@ class CadGeometry:
         found, kind = [], "offset"
         for body in obstacles:
             try:
-                local = self.motion["crop_to_sweep"](body.shape, boxes)
+                local = self.cropped(body.shape, boxes)
             except Exception:  # noqa: BLE001 - an obstacle the kernel cannot crop is offset whole
                 local = body.shape
             if local is None:
@@ -2002,7 +2117,7 @@ class CadGeometry:
         near = []
         for body in obstacles:
             try:
-                local = self.motion["crop_to_sweep"](body.shape, boxes)
+                local = self.cropped(body.shape, boxes)
             except Exception:  # noqa: BLE001 - an obstacle the kernel cannot crop is measured whole
                 local = body.shape
             if local is not None:
@@ -2027,7 +2142,7 @@ class CadGeometry:
                                   (bb.max.X - shift.X, bb.max.Y - shift.Y, bb.max.Z - shift.Z)))
         if not found:
             return moving, None
-        windows = _press_windows(found)
+        windows = _press_windows([_outward(lo, hi) for lo, hi in found])
         solids = list(group.solids())
         shrunk, why, used = [], None, []
         for index, (lo, hi) in enumerate(windows, 1):
@@ -2065,18 +2180,18 @@ class CadGeometry:
 
         low = [v - margin for v in lo]
         high = [v + margin for v in hi]
-        window = Location(tuple((a + b) / 2 for a, b in zip(low, high))) * Box(*(b - a for a, b in zip(low, high)))
         shapes = []
         for solid in solids:
             if _apart(solid.bounding_box(), (tuple(low), tuple(high))):
                 continue
+            # In a canonical child (#395), as is each piece's offset and shrink.
             try:
-                cut = solid & window
+                result, pieces = _kernel("cut", solid, {"lo": list(low), "hi": list(high)})
             except Exception as exc:  # noqa: BLE001 - a window the kernel cannot cut is a refusal
                 return None, "the kernel cannot cut the Part to it: %s" % exc
-            for part in (cut.solids() if cut is not None else ()):
-                if part.volume <= 0:
-                    continue
+            if not result.get("ok"):
+                return None, result.get("reason") or "the kernel cannot cut the Part to it"
+            for part in pieces:
                 pressed, error = self.pressed([Body(None, part, key="window")], depth, sharp=sharp)
                 if error is None:
                     shapes.append(pressed[0].shape)
@@ -2106,69 +2221,55 @@ class CadGeometry:
         as failed, or a result missing a sampled point deeper than
         ``depth`` in ``shape``, is a refusal."""
 
-        from build123d import GeomType, Location, Solid, Vector
-        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
-        from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-        from OCP.TopAbs import TopAbs_SOLID
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
-
-        directions = []
+        # In a canonical child (#395): kit_kernel's erode, the same booleans
+        # and the same deep-point guard (_deep_point_missing).
         try:
-            faces = sorted(shape.faces(), key=lambda face: face.geom_type != GeomType.PLANE)
-            for face in faces:
-                flat = face.geom_type == GeomType.PLANE
-                samples = ((0.5, 0.5),) if flat else tuple(
-                    (u, v) for u in (0.1, 0.5, 0.9) for v in (0.1, 0.5, 0.9))
-                for u, v in samples:
-                    normal = face.normal_at(u, v)
-                    if normal.length <= 0:
-                        continue
-                    for sign in (1.0, -1.0):
-                        direction = (normal * sign).normalized()
-                        near = PRESS_ERODE_SAME if flat else PRESS_ERODE_CURVED
-                        if all(direction.dot(other) < near for other in directions):
-                            directions.append(direction)
-            # Across each edge between two flat faces, the bisector of their
-            # normals both ways: without it the shrink keeps a depth-square
-            # of material along a socket's inner corner, where the arc offset
-            # keeps none.
-            for first, second in _flat_face_pairs(shape, GeomType):
-                for sign in (1.0, -1.0):
-                    middle = first + second
-                    if middle.length <= 1e-6:
-                        continue
-                    direction = (middle * sign).normalized()
-                    if all(direction.dot(other) < PRESS_ERODE_SAME for other in directions):
-                        directions.append(direction)
-            kept = shape.wrapped
-            for direction in directions:
-                moved = shape.moved(Location(direction * depth)).wrapped
-                common = BRepAlgoAPI_Common(kept, moved)
-                if not common.IsDone():
-                    return None, "the kernel's boolean fails"
-                kept = common.Shape()
-            # Merge the faces the chain split, as build123d's own booleans
-            # do: the same geometry, which later booleans handle better.
-            unify = ShapeUpgrade_UnifySameDomain(kept, True, True, True)
-            unify.AllowInternalEdges(False)
-            unify.Build()
-            kept = unify.Shape()
-            solids = []
-            explorer = TopExp_Explorer(kept, TopAbs_SOLID)
-            while explorer.More():
-                solid = Solid(TopoDS.Solid_s(explorer.Current()))
-                if solid.volume > 0:
-                    if not solid.is_valid or solid.volume > shape.volume:
-                        return None, "the kernel's boolean gives no valid smaller solid"
-                    solids.append(solid)
-                explorer.Next()
+            result, solids = _kernel("erode", shape, {"depth": float(depth), "samples": PRESS_ERODE_SAMPLES,
+                                                      "same": PRESS_ERODE_SAME, "curved": PRESS_ERODE_CURVED})
         except Exception as exc:  # noqa: BLE001 - a shrink the kernel cannot make is a refusal
             return None, "the kernel's boolean fails: %s" % exc
-        missing = _deep_point_missing(shape, solids, depth)
-        if missing is not None:
-            return None, "its shrink drops a point %.3f mm deep at %s" % missing
+        if not result.get("ok"):
+            return None, result.get("reason") or "the kernel's boolean fails"
         return solids, None
+
+    def cropped(self, shape, boxes):
+        """check_motion's ``crop_to_sweep(shape, boxes)``, its booleans in a
+        canonical child (#395): a crop the kernel makes by its process's
+        history would give the next offset other bytes. Its cheap early
+        outs (few faces, a box wholly outside or inside the window) need no
+        boolean. Kept per shape and window."""
+
+        lo, hi = _sweep_window(boxes)
+        local_faces = int(self.motion.get("LOCAL_FACES", 200))
+        if len(shape.faces()) <= local_faces:
+            return shape
+        own = shape.bounding_box()
+        own_lo, own_hi = (own.min.X, own.min.Y, own.min.Z), (own.max.X, own.max.Y, own.max.Z)
+        if any(h < l or o > w for l, w, o, h in zip(lo, hi, own_lo, own_hi)):
+            return None
+        if all(l <= o and h <= w for l, w, o, h in zip(lo, hi, own_lo, own_hi)):
+            return shape
+        cache = self.__dict__.setdefault("_crops", {})
+        try:
+            key = (_brep_digest(shape), tuple(lo), tuple(hi))
+        except Exception:  # noqa: BLE001 - a shape without bytes is cropped uncached
+            key = None
+        if key is not None and key in cache:
+            kept, crop = cache[key]
+        else:
+            try:
+                result, shapes = _kernel("crop", shape, {"lo": list(lo), "hi": list(hi),
+                                                         "local_faces": local_faces})
+                kept, crop = result.get("kept"), (shapes[0] if shapes else None)
+            except OffsetInterrupted:
+                raise
+            except Exception:  # noqa: BLE001 - a crop that fails keeps the whole obstacle
+                kept, crop = "whole", None
+            if key is not None:
+                cache[key] = (kept, crop)
+        if kept == "none":
+            return None
+        return crop if kept == "crop" and crop is not None else shape
 
     def touching(self, a, b, gap: float) -> bool:
         """Whether two placed shapes come within ``gap`` of each other."""
@@ -2458,55 +2559,6 @@ def _face_frame(face, GeomType):
             return "round", (axis.X(), axis.Y(), axis.Z())
     except Exception:  # noqa: BLE001 - an unreadable face is not judged
         return None
-    return None
-
-
-def _flat_face_pairs(shape, GeomType) -> list:
-    """The outward normals of each two flat faces of ``shape`` that share an
-    edge and are not parallel, once per pair."""
-
-    faces = [face for face in shape.faces() if face.geom_type == GeomType.PLANE]
-    edges = [{edge.wrapped.__hash__() for edge in face.edges()} for face in faces]
-    found = []
-    for i in range(len(faces)):
-        for j in range(i + 1, len(faces)):
-            if not edges[i] & edges[j]:
-                continue
-            a, b = faces[i].normal_at(), faces[j].normal_at()
-            if abs(a.normalized().dot(b.normalized())) < 1.0 - 1e-9:
-                found.append((a.normalized(), b.normalized()))
-    return found
-
-
-def _deep_point_missing(shape, solids, depth: float, per_axis: int = PRESS_ERODE_SAMPLES):
-    """The first point of a grid over ``shape``'s box lying deeper than
-    ``depth`` (plus 1e-3) inside ``shape`` but in none of ``solids``, as
-    ``(depth, point)``, or None. Every such point belongs in any inward
-    shrink by ``depth``: a guard against a boolean that silently drops
-    material, which would loosen the gate."""
-
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Pnt
-    from OCP.TopAbs import TopAbs_IN
-
-    box = shape.bounding_box()
-    lo, hi = (box.min.X, box.min.Y, box.min.Z), (box.max.X, box.max.Y, box.max.Z)
-    skin = shape.shells()
-    for i in range(per_axis):
-        for j in range(per_axis):
-            for k in range(per_axis):
-                point = gp_Pnt(*(a + (b - a) * (n + 0.5) / per_axis for a, b, n in zip(lo, hi, (i, j, k))))
-                if BRepClass3d_SolidClassifier(shape.wrapped, point, 1e-7).State() != TopAbs_IN:
-                    continue
-                vertex = BRepBuilderAPI_MakeVertex(point).Vertex()
-                deep = min(BRepExtrema_DistShapeShape(vertex, shell.wrapped).Value() for shell in skin)
-                if deep <= depth + 1e-3:
-                    continue
-                if not any(BRepClass3d_SolidClassifier(solid.wrapped, point, 1e-7).State() == TopAbs_IN
-                           for solid in solids):
-                    return deep, "(%.3f, %.3f, %.3f)" % (point.X(), point.Y(), point.Z())
     return None
 
 

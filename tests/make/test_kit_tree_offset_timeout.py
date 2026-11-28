@@ -132,7 +132,8 @@ class OffsetTimeoutVerdictTest(unittest.TestCase):
 
 
 class IsolatedOffsetTest(unittest.TestCase):
-    """The forked child's end decides which exception the caller sees."""
+    """The canonical child's end decides which exception the caller sees
+    (#396); its source is replaced to stall or crash (#395)."""
 
     def setUp(self):
         try:
@@ -141,27 +142,41 @@ class IsolatedOffsetTest(unittest.TestCase):
             self.skipTest("build123d")
         self.build123d = build123d
 
+    def sharp(self, source, seconds=None):
+        values = {"_KERNEL_SOURCE": source}
+        if seconds is not None:
+            values["PRESS_OFFSET_SECONDS"] = seconds
+        with mock.patch.dict(kit_tree._isolated_offset.__globals__, values):
+            return kit_tree._isolated_offset(self.build123d.Box(4, 4, 4), 0.1, self.build123d.Kind.INTERSECTION)
+
     def test_an_alarm_is_an_interruption(self):
-        import time
+        with self.assertRaises(kit_tree.OffsetInterrupted):
+            self.sharp("import time\ntime.sleep(60)\n", seconds=1)
 
-        real = self.build123d.offset
-
-        def stalling(shape, *args, **kwargs):
-            time.sleep(60)
-            return real(shape, *args, **kwargs)
-
-        with mock.patch.object(self.build123d, "offset", side_effect=stalling), \
-                mock.patch.dict(kit_tree._isolated_offset.__globals__, {"PRESS_OFFSET_SECONDS": 1}):
-            with self.assertRaises(kit_tree.OffsetInterrupted):
-                kit_tree._isolated_offset(self.build123d.Box(4, 4, 4), 0.1, self.build123d.Kind.INTERSECTION)
+    def test_a_kill_from_outside_is_an_interruption(self):
+        with self.assertRaises(kit_tree.OffsetInterrupted):
+            self.sharp("import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n")
 
     def test_a_crash_is_a_refusal_not_an_interruption(self):
-        import os
-
-        with mock.patch.object(self.build123d, "offset", side_effect=lambda *a, **k: os.abort()):
+        for source in ("import os\nos.abort()\n", "raise SystemExit(3)\n"):
             with self.assertRaises(RuntimeError) as raised:
-                kit_tree._isolated_offset(self.build123d.Box(4, 4, 4), 0.1, self.build123d.Kind.INTERSECTION)
+                self.sharp(source)
+            self.assertNotIsInstance(raised.exception, kit_tree.OffsetInterrupted)
+
+    def test_a_refusal_the_child_reports_is_a_refusal(self):
+        source = ("import json\njson.dump({'ok': False, 'refused': True, 'reason': 'offset Error'}, "
+                  "open('result.json', 'w'))\n")
+        with self.assertRaisesRegex(RuntimeError, "offset Error") as raised:
+            self.sharp(source)
         self.assertNotIsInstance(raised.exception, kit_tree.OffsetInterrupted)
+
+    def test_a_shape_that_is_not_smaller_is_none(self):
+        source = "import json\njson.dump({'ok': False, 'refused': False}, open('result.json', 'w'))\n"
+        self.assertIsNone(self.sharp(source))
+
+    def test_the_real_sharp_join_offsets_a_box(self):
+        shape = kit_tree._isolated_offset(self.build123d.Box(4, 4, 4), 0.1, self.build123d.Kind.INTERSECTION)
+        self.assertAlmostEqual(shape.volume, 3.8 ** 3, places=6)
 
 
 class UnverifiedReportTest(unittest.TestCase):
