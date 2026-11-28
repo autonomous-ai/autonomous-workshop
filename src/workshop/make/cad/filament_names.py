@@ -79,6 +79,7 @@ BAMBU_COLOUR_NAMES: Tuple[str, ...] = (
     "lilac_purple",
     "mandarin_orange",
     "marine_blue",
+    "maroon_red",
     "misty_blue",
     "nardo_gray",
     "navy_blue",

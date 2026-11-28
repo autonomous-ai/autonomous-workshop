@@ -3219,3 +3219,12 @@ convention, so sealed STEPs and frozen runs keep their colours.
   (4, 124), so an undecided final tree check is recorded UNVERIFIED and
   its output is printed.
 
+
+## Workshop-local: maroon red joins the catalogue stock (2026-11-28, owner)
+
+- `cad/scripts/cadfilament.py`: the `catalogue` stock gains `maroon red`
+  `#9D2235` (`maroon-red`), Bambu Lab PLA Basic Maroon Red 10205 from
+  Bambu's PLA Basic hex table, which the owner approved on 2026-11-28 for
+  the New York kit's brick. It joins `filaments.json` unconfirmed and
+  the host occurrence colour names. No gate reads a colour; no verdict
+  changes.
