@@ -465,6 +465,24 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self._flag(small), 3300.0)
         self.assertIsNone(small.deadline_s)
 
+    def test_no_step_asks_for_more_geometry_time_than_the_tools_accept(self):
+        """The New York kit's 391 printed Parts asked verify_project for
+        93,840 s; it and make_round refuse more than 86,400 s and exited 2
+        before any gate ran."""
+        kit = {"body": 400, "lid": 91}
+        plans = (self._run_plan(printed_parts=kit), sb.design_plan(self._inputs(printed_parts=kit)),
+                 sb.design_plan(self._inputs(printed_parts=kit, deadlines={"final": 200000.0})))
+        for plan in plans:
+            for step in plan:
+                if self._flag(step) is not None:
+                    with self.subTest(step=step.id):
+                        self.assertLessEqual(self._flag(step), sb.GEOMETRY_CAP_S)
+        final = next(step for step in plans[1] if step.id == "final-verification")
+        self.assertEqual(self._flag(final), sb.GEOMETRY_CAP_S)
+        self.assertEqual(final.deadline_s, sb.GEOMETRY_CAP_S + sb.FINAL_REPORT_MARGIN_S)
+        body = next(step for step in plans[0] if step.id == "component:body")
+        self.assertEqual(self._flag(body), sb.GEOMETRY_CAP_S)
+
     def test_a_kit_exports_no_parts_and_checks_no_package(self):
         """ADR 0104 decision 4: a kit's print layout is the only STEP it
         ships, so neither the run nor the seal exports or checks
