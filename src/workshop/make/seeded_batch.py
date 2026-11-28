@@ -645,6 +645,11 @@ DEFAULT_GEOMETRY_S = 600.0
 # gates kit Parts gets this much geometry time for every printed Part it
 # gates, never less than a toy that is no kit gets.
 KIT_PART_GEOMETRY_S = 240.0
+# make_round and verify_project refuse a --geometry-seconds above one day, so
+# no step asks for more: the New York kit's 391 printed Parts would ask for
+# 93,840 s and its preflight's verify_project exited 2 before any gate ran.
+# An analysis the capped allowance cannot finish is still recorded UNVERIFIED.
+GEOMETRY_CAP_S = 86400.0
 
 
 def kit_printed_parts(contract: Any) -> dict:
@@ -726,7 +731,7 @@ def tree_seconds(inputs: PlanInputs, role: str) -> float:
 def _kit_geometry(inputs: PlanInputs, roles: Iterable[str]) -> float:
     """The geometry time the print gates of ``roles``' kit Parts need."""
 
-    return KIT_PART_GEOMETRY_S * sum(int(inputs.printed_parts.get(role, 0)) for role in roles)
+    return min(GEOMETRY_CAP_S, KIT_PART_GEOMETRY_S * sum(int(inputs.printed_parts.get(role, 0)) for role in roles))
 
 
 def _kit_allowance(inputs: PlanInputs, roles: Iterable[str], layer: str) -> tuple:
@@ -757,7 +762,7 @@ def _whole_build_geometry(inputs: PlanInputs) -> float:
     """The time a whole-build step needs for this toy's Components and,
     for a kit, its printed Parts."""
 
-    return max(_kit_geometry(inputs, inputs.roles), FINAL_COMPONENT_S * len(inputs.roles))
+    return min(GEOMETRY_CAP_S, max(_kit_geometry(inputs, inputs.roles), FINAL_COMPONENT_S * len(inputs.roles)))
 
 
 def _shared_allowance(inputs: PlanInputs, layer: str) -> tuple:
@@ -768,7 +773,7 @@ def _shared_allowance(inputs: PlanInputs, layer: str) -> tuple:
     (None: the layer's own)."""
 
     deadline = inputs.deadlines.get(layer, DEFAULT_DEADLINES[layer])
-    geometry = max(60.0, deadline - FINAL_REPORT_MARGIN_S)
+    geometry = min(GEOMETRY_CAP_S, max(60.0, deadline - FINAL_REPORT_MARGIN_S))
     need = _whole_build_geometry(inputs)
     if need > geometry:
         return need, need + FINAL_REPORT_MARGIN_S
