@@ -34,6 +34,18 @@ def load_tool():
 kit_tree = load_tool()
 
 
+def load_kernel():
+    """kit_tree's canonical kernel worker (#395), loaded to test in-process."""
+
+    spec = importlib.util.spec_from_file_location("kit_kernel_under_test", TOOL.with_name("kit_kernel.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+kit_kernel = load_kernel()
+
+
 def sealed_block():
     """The schema 7 example, its lead routed under the case floor."""
 

@@ -3228,3 +3228,21 @@ convention, so sealed STEPs and frozen runs keep their colours.
   the New York kit's brick. It joins `filaments.json` unconfirmed and
   the host occurrence colour names. No gate reads a colour; no verdict
   changes.
+
+## Workshop-local: a press shrink is made in a canonical child (2026-11-28, ADR 0104 amendment, #395)
+
+- `make-round/scripts/kit_kernel.py` (new) holds the press shrinks' kernel
+  operations: `offset` with `smaller`, `crop`, `cut` and `erode` with
+  `_deep_point_missing`. It imports only OCP and the standard library,
+  and reads `in.brep` and `job.json` from its working folder.
+- `make-round/scripts/kit_tree.py`:
+  - `_kernel` runs that source in a fresh child with `KERNEL_ENV`,
+    `ADDR_NO_RANDOMIZE` and an empty temporary folder. A timeout or kill
+    is `OffsetInterrupted`, and a crash or nonzero exit is a
+    `RuntimeError`.
+  - The child is used by `_isolated_offset`, `_arc_offset`,
+    `CadGeometry.cropped` (cached), `_press_window`'s cut and `eroded`.
+  - `_outward` moves each window out to a half point of `PRESS_WINDOW_GRID_MM`.
+  - `kit_kernel.offset` reads back its written output and refuses one not valid with the same volume.
+  - `PRESS_SKIN_FACTOR` refuses a shrink that loses more than a skin.
+  - `kit_kernel.smaller` takes only solids, each of positive volume, and measures their volume.

@@ -160,8 +160,8 @@ class OffsetCacheTest(unittest.TestCase):
         self.assertAlmostEqual(first[0].shape.volume, second[0].shape.volume, places=9)
 
     def test_a_kernel_error_text_is_kept_whole(self):
-        outcome = kit_tree.CadGeometry._offset(object(), 0.1, False, mock.Mock(),
-                                               mock.Mock(side_effect=RuntimeError("50% done")))
+        with mock.patch.object(kit_tree, "_arc_offset", side_effect=RuntimeError("50% done")):
+            outcome = kit_tree.CadGeometry._offset(object(), 0.1, False)
         self.assertEqual(outcome[1] % "A#1", "the kernel refuses to offset A#1: 50% done")
 
 
