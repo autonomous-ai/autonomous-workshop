@@ -148,6 +148,14 @@ class PrintSheetsContractTest(unittest.TestCase):
                 change(block["print"])
                 self.assertIn(expected, self._refused(block))
 
+    def test_a_wrap_may_be_cut_from_sticker_but_not_card(self):
+        block = _print_block()
+        block["print"]["pieces"][1]["stock"] = "sticker"
+        contract = parse_design_contract(_contract_text(block))
+        self.assertEqual("sticker", contract.to_dict()["print"]["pieces"][1]["stock"])
+        block["print"]["pieces"][1]["stock"] = "card"
+        self.assertIn("print.pieces[1]: a wrap piece is cut from paper or sticker, not card", self._refused(block))
+
     def test_unused_stock_and_art_are_refused(self):
         block = _print_block()
         block["print"]["pieces"] = [p for p in block["print"]["pieces"] if p["stock"] != "film"]

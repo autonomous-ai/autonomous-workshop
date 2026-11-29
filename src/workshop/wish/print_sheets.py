@@ -20,7 +20,8 @@ STOCKS = ("paper", "sticker", "card", "film")
 WAY_STOCKS: Mapping[str, Tuple[str, ...]] = {
     "flat": ("paper", "film"),
     "sticker": ("sticker",),
-    "wrap": ("paper",),
+    # A wrap on decal sticker sheet sticks itself round its block, so a glue-free kit can wrap.
+    "wrap": ("paper", "sticker"),
     "sphere": ("paper",),
     "fold": ("paper",),
     "stand": ("card",),

@@ -195,7 +195,7 @@ instances.)
     |---|---|---|
     | `flat` (into a recess about 0.4 mm deep) | `paper` or `film` | `size_mm: [w, h]`, optional `outline` `rect`/`oval` |
     | `sticker` (into a recess) | `sticker` | `size_mm`, optional `outline` |
-    | `wrap` round a block | `paper` | `block_mm: [height, width, depth]`, `around`: `cover` (front, spine, back) or `band` (all four sides) |
+    | `wrap` round a block | `paper`, or `sticker` so it sticks without glue | `block_mm: [height, width, depth]`, `around`: `cover` (front, spine, back) or `band` (all four sides) |
     | `sphere`, one strip of joined gores | `paper` | `diameter_mm` ≥ 25, `gores` 8 to 24 |
     | `fold`, accordion pages | `paper` | `page_mm: [w, h]`, `pages` 2 to 32 |
     | `stand`, a card in a slot | `card` | `size_mm`, optional `outline`, `slot_mm` (≤ the card's width) |
