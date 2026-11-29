@@ -70,6 +70,33 @@ Merge decisions:
   `test_check_motion_parallel_integration`) fail identically on `origin/main` 095fef36 in this
   environment; none is new.
 
+## Workshop-local: one multi-colour model writes one set of STEP bytes (2026-11-29)
+
+- **Local patch to upstream `cad`.** Open CASCADE 7.9's
+  `STEPCAFControl_Writer` adds every
+  MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION last by iterating
+  `myMapCompMDGPR`, a map hashed on shape addresses. The B-rep records came
+  out identical, but the colour block was numbered in a different order on
+  every build. The Kyoto kit's unchanged `part_gion-canal.step` therefore had
+  a new sha256 on each build, and `seal_proof` refused it as "not the STEP
+  make_round built" after about 7.5 h. `PYTHONHASHSEED` does not affect it.
+- `cadgen._internal.step_style_order` now rewrites only that trailing block
+  after `write_xcaf_doc_step_file` writes the file. It sorts the MDGPRs by
+  a structural key that contains no block record number, then renumbers the
+  block from the same first number, depth-first in field order (Open
+  CASCADE's own `AddWithRefs` order). Records before the block keep their
+  bytes. Each record keeps its content; only its number, its position and
+  the whitespace outside strings change. A file with fewer than two MDGPRs,
+  or with any structure the rewrite does not expect, is left exactly as
+  written.
+- **Evidence.** `tests/make/test_step_style_order.py` builds a 12-colour
+  assembly in two separate processes and requires identical bytes, plus
+  unit cases for shared colours and for files left as written. The two
+  differing Kyoto builds (`build-a.step`, `build-b.step`) both rewrite to
+  one sha256, and all 189 shape-to-colour assignments match the originals.
+- Only `cad`'s lock moves; `source_commit` is unchanged. Upstream has the
+  same writer, so a resync must keep this patch until upstream has it.
+
 ## Workshop-local: `check_overhang` reads a low ceiling's walls (2026-11-14)
 
 - **Local patch to upstream `cad`.** The flank, reach and chord probes read

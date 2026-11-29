@@ -7,6 +7,7 @@ from typing import Any
 
 from cadgen._internal.step_scene import LoadedStepScene, load_step_scene_from_xcaf_doc, step_file_hash
 from cadgen._internal.step_metadata import TEXT_TO_CAD_GENERATOR, inject_text_to_cad_step_metadata
+from cadgen._internal.step_style_order import canonicalize_step_style_block
 
 
 CANONICAL_STEP_TIMESTAMP = "1970-01-01T00:00:00"
@@ -375,6 +376,10 @@ def write_xcaf_doc_step_file(
             raise RuntimeError(f"Failed to write STEP file: {output_path}")
     if not output_path.exists() or output_path.stat().st_size <= 0:
         raise RuntimeError(f"STEP export did not create {output_path}")
+    # Open CASCADE numbers the colour block in shape-address order, so an
+    # unchanged multi-colour model wrote different bytes on every build.
+    with (logger.timed(f"canonical colour order {output_path.name}") if logger is not None else nullcontext()):
+        canonicalize_step_style_block(output_path)
     if text_to_cad_entry_kind:
         with (logger.timed(f"inject STEP metadata {output_path.name}") if logger is not None else nullcontext()):
             inject_text_to_cad_step_metadata(
