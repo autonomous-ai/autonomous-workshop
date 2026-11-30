@@ -707,3 +707,36 @@ seeded build with no defect could not finish without a model turn.
   - Final verification and the host's `verify_made_seed` gate are
     unchanged.
 
+
+## Amendment: seed limits fit a one-Component kit, and the seal checks them (2026-11-30, Kyoto kit)
+
+The Kyoto kit sealed, then its `workshop wish --seed-source` refused. The kit
+is one Component with 120 Parts, and its
+`approved/part_gion-canal.step` is 201,700,517 bytes, over the 64 MiB
+per-file seed limit.
+
+- **Why the limits exist.** They are the seed's own byte budget (phase 2),
+  kept apart from the constitution and skills. The host reads every seed
+  file into memory to hash and materialize it at run start, and again on
+  every checkpoint load. The limits bound that memory. There is no sandbox
+  or copy-time limit behind the old numbers.
+- **The limits now.**
+  - Each file: 512 MiB (was 64 MiB).
+  - The whole seed: 1 GiB (was 256 MiB). Kyoto's whole seed is 222,558,517
+    bytes.
+  - File count: 1024 (was 256). New York's unsealed Proof already has 489
+    files.
+- **One definition.** The limits live in `workshop.wish.seed`, with
+  `seed_size_problems`. They are checked in three places:
+  - The run start, `agent_run`.
+  - `workshop wish --seed-source`, in `validate_seed`, before anything is
+    read into memory.
+  - `seal_proof.py seal` and `preflight`, in their prechecks, before the
+    batch. These check the seed as the seal will leave it: each built
+    STEP as its `approved/` copy, plus the checklist and the kit Manual.
+    The wish admission at the seal's end also counts `APPROVAL.json`.
+- **Resume.** A checkpoint load reads each input up to that input's own
+  limit. Before this, the load used the 95 MiB agent-artifact limit, so
+  a seed STEP larger than that would have failed on resume.
+- **Unchanged.** Agent artifacts, the Make output manifest and Factory
+  packing keep their own limits. No gate changes.

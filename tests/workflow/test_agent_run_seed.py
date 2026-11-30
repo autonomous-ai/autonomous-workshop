@@ -13,9 +13,11 @@ import hashlib
 import json
 import stat
 import unittest
+from unittest import mock
 
 from tests.workflow import test_agent_run as base
 from workshop.errors import ContractError, StateConflict
+from workshop.workflow import agent_run as agent_run_module
 from workshop.workflow.agent_run import AgentRun, _make_options_bytes, frozen_seed_review
 
 APPROVAL = b'{"schema_version":1}\n'
@@ -100,6 +102,42 @@ class SeededAgentRunTest(unittest.TestCase):
         with self.assertRaises(ContractError):
             run.refresh_domain_skill_tools({}, reason="workshop resume --refresh-tools",
                                            seed_batch_tool_sha256="not-a-hash")
+
+    # Kyoto kit (2026-11-30): one Component's approved STEP was 201,700,517
+    # bytes, over the old 64 MiB limit. The limits are the seed module's,
+    # which the seal checks too; small stand-ins test them exactly.
+
+    def test_a_seed_at_its_limits_is_sealed(self):
+        largest = max(len(content) for content in FILES.values())
+        total = sum(len(content) for content in FILES.values())
+        with mock.patch.multiple(agent_run_module, MAX_SEED_FILE_BYTES=largest,
+                                 MAX_SEED_TOTAL_BYTES=total, MAX_SEED_FILES=len(FILES)):
+            run = self.create(seed=frozen(), seed_files=FILES)
+            self.assertIn("seed/approved/part_body.step", run.snapshot().input_sha256s)
+
+    def test_a_seed_over_a_limit_is_refused_before_materializing(self):
+        largest = max(len(content) for content in FILES.values())
+        total = sum(len(content) for content in FILES.values())
+        for limits, words in (({"MAX_SEED_FILE_BYTES": largest - 1}, "seed file is too large"),
+                              ({"MAX_SEED_TOTAL_BYTES": total - 1}, "exceeds its byte limit"),
+                              ({"MAX_SEED_FILES": len(FILES) - 1}, "too many files")):
+            with self.subTest(limits=limits), mock.patch.multiple(agent_run_module, **limits), \
+                    self.assertRaisesRegex(ContractError, words):
+                self.create(seed=frozen(), seed_files=FILES)
+            self.assertFalse(self.run_root.exists())
+
+    def test_a_seed_file_larger_than_an_agent_artifact_reopens(self):
+        # The checkpoint reads each input up to its own limit, not the agent
+        # artifact limit: a Kyoto-sized seed STEP must survive a resume.
+        step = b"ISO-10303-21;\n" + b"x" * 4096
+        files = {**FILES, "approved/part_body.step": step}
+        with mock.patch.object(agent_run_module, "MAX_AGENT_ARTIFACT_BYTES", 1024):
+            self.create(seed=frozen(), seed_files=files)
+            reopened = AgentRun.open(self.run_root, host_state_root=self.host_state_root)
+            self.assertIn("seed/approved/part_body.step", reopened.snapshot().input_sha256s)
+            with mock.patch.object(agent_run_module, "MAX_SEED_FILE_BYTES", len(step) - 1), \
+                    self.assertRaises(StateConflict):
+                AgentRun.open(self.run_root, host_state_root=self.host_state_root).snapshot()
 
     def test_a_changed_seed_file_is_refused(self):
         run = self.create(seed=frozen(), seed_files=FILES)

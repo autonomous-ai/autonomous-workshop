@@ -73,6 +73,7 @@ from workshop.runtime.project_boundary import (
 )
 from workshop.wish import Wish
 from workshop.wish.design_contract import CAMERA_SCHEMA_VERSION, reference_camera
+from workshop.wish.seed import MAX_SEED_FILE_BYTES, MAX_SEED_FILES, MAX_SEED_TOTAL_BYTES
 from workshop.wish.contracts import (
     MAX_WISH_REFERENCE_BYTES,
     MAX_WISH_REFERENCE_TOTAL_BYTES,
@@ -148,9 +149,8 @@ def _run_excluded_domain_path(name: str, relative: str) -> bool:
 # its STEP files cannot crowd out the constitution and skills.
 SEED_DIRECTORY = "seed"
 SEED_APPROVAL_PATH = SEED_DIRECTORY + "/APPROVAL.json"
-MAX_SEED_FILE_BYTES = 64 * 1024 * 1024
-MAX_SEED_TOTAL_BYTES = 256 * 1024 * 1024
-MAX_SEED_FILES = 256
+# The seed's limits (MAX_SEED_FILE_BYTES, MAX_SEED_TOTAL_BYTES,
+# MAX_SEED_FILES) are workshop.wish.seed's, which the seal checks too.
 MAX_AGENT_ARTIFACT_BYTES = MAX_FILE_BYTES
 # A four-round physical-product run may retain several immutable CAD, mesh,
 # slicer, and Playtest revisions. Keep a cumulative host budget while allowing
@@ -789,7 +789,9 @@ def _source_tree_files(
     return tuple(files)
 
 
-def _read_relative_regular(root: Path, relative: PurePosixPath) -> tuple[bytes, int]:
+def _read_relative_regular(
+    root: Path, relative: PurePosixPath, maximum: int = MAX_AGENT_ARTIFACT_BYTES
+) -> tuple[bytes, int]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     directory_flags = flags | getattr(os, "O_DIRECTORY", 0)
     descriptor: Optional[int] = None
@@ -804,21 +806,21 @@ def _read_relative_regular(root: Path, relative: PurePosixPath) -> tuple[bytes, 
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode):
             raise ArtifactError("agent artifact must be a regular file")
-        if not 0 <= opened.st_size <= MAX_AGENT_ARTIFACT_BYTES:
+        if not 0 <= opened.st_size <= maximum:
             raise ArtifactError("agent artifact exceeds its byte limit")
         chunks: list[bytes] = []
         length = 0
-        while length <= MAX_AGENT_ARTIFACT_BYTES:
+        while length <= maximum:
             chunk = os.read(
                 descriptor,
-                min(1024 * 1024, MAX_AGENT_ARTIFACT_BYTES + 1 - length),
+                min(1024 * 1024, maximum + 1 - length),
             )
             if not chunk:
                 break
             chunks.append(chunk)
             length += len(chunk)
         content = b"".join(chunks)
-        if len(content) > MAX_AGENT_ARTIFACT_BYTES or os.read(descriptor, 1):
+        if len(content) > maximum or os.read(descriptor, 1):
             raise ArtifactError("agent artifact exceeds its byte limit")
         after = os.fstat(descriptor)
         if (
@@ -1914,7 +1916,11 @@ class AgentRun:
             if type(item["mode"]) is not int or item["mode"] not in (0o400, 0o500):
                 raise StateConflict("agent run input mode is invalid")
             require_sha256(item["sha256"], "agent input sha256")
-            content, size = _read_relative_regular(self.run_root, relative)
+            # An input is read up to its own limit: a seed STEP may be larger
+            # than an agent artifact.
+            content, size = _read_relative_regular(
+                self.run_root, relative, max(size_limit, MAX_AGENT_ARTIFACT_BYTES)
+            )
             path = self.run_root.joinpath(*relative.parts)
             if stat.S_IMODE(path.stat().st_mode) != item["mode"]:
                 raise StateConflict("agent run immutable input mode changed")
