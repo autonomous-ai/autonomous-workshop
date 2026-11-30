@@ -184,21 +184,26 @@ class SealProofTest(unittest.TestCase):
                   **getattr(self, "design_contract", {})}
         return Path(path).read_text(encoding="utf-8"), design, None
 
-    def _render_runner(self, argv, cwd):
+    def _render_runner(self, argv, cwd, timeout=None):
         """Stand in for render_review (one PNG per requested camera view) and
         proof_views.py guide (one sheet at -o)."""
+        from workshop.make.seeded_batch import RunResult
+
         self.render_calls = getattr(self, "render_calls", []) + [list(argv)]
+        self.render_timeouts = getattr(self, "render_timeouts", []) + [timeout]
+        if getattr(self, "render_timed_out", False):
+            return RunResult(-9, "tessellating 120 parts...", timed_out=True, duration_s=float(timeout or 0))
         if getattr(self, "render_exit", 0):
-            return self.render_exit, "render failed"
+            return RunResult(self.render_exit, "render failed")
         out = Path(argv[argv.index("-o") + 1])
         if Path(argv[1]).name == "proof_views.py":
             out.write_bytes(png(b"guide " + " ".join(argv[3:]).encode()))
-            return 0, "ok"
+            return RunResult(0, "ok")
         for arg in argv:
             if arg.startswith("--view=") and arg != getattr(self, "render_skip", None):
                 az, el = (float(v) for v in arg.split("=", 1)[1].split(","))
                 (out / ("az%g_el%g.png" % (az, el))).write_bytes(png(b"render " + arg.encode()))
-        return 0, "ok"
+        return RunResult(0, "ok")
 
     def _spec_tool(self, proof, tool):
         return getattr(self, "spec_failure", {}).get(tool, (0, "ok"))

@@ -153,3 +153,35 @@ each one. Two checks now catch them where they are cheap:
   and every verdict are unchanged.
 
 The timing ledger classes both refusals `seed-mismatch` (ADR 0106).
+
+## Amendment 2026-11-30: renders first, an allowance that grows with the kit, a timeout is UNVERIFIED
+
+The Kyoto kit's seal (r12) passed its whole batch and final verification
+in about 8 h. Then it crashed with an uncaught `subprocess.TimeoutExpired`
+while it rendered the first reference: the 120-Part kit at camera -78,22,
+against a fixed 1800 s limit, on a machine at load 11. The same render
+timed by hand took 2548 s at one thread (42 min, 31 GB resident). The wall
+clock had decided the outcome, which is the class #394 and #396 fixed for
+the tree check.
+
+- **Allowance.** Each render is allowed `RENDER_MIN_S` (1800 s), plus
+  300 s for each Component and 60 s for each printed kit Part it draws,
+  times its cameras, capped at a day. The Kyoto kit's assembly reference
+  gets 9300 s. `WORKSHOP_SEAL_RENDER_SECONDS` may raise the allowance on a
+  busy machine. It can never lower it.
+- **Timeout.** A render that still runs out is killed with its process
+  group. The seal then refuses with exit 1 and the message "UNVERIFIED,
+  rerun". It writes no approval and replaces no image. It keeps the
+  render's whole output in `measure/seal-renders/<image>.log`, which is not
+  part of the seed. A render tool that cannot start is refused the same
+  way. No traceback reaches the caller.
+- **Order.** `seal` and `preflight` now render every contract image before
+  the seeded batch. A Proof that cannot render therefore refuses before the
+  tree checks, print gates and final verification spend hours. `preflight`
+  renders into a holder it removes and replaces nothing. A render reads
+  only the Proof's sources. The seal checks that every `*.py` and `print/`
+  seed file is still the bytes the images drew. It refuses an approval
+  whose sources changed during the batch, and the identity re-read above
+  still applies.
+
+No gate, image byte, identity or schema changes.
