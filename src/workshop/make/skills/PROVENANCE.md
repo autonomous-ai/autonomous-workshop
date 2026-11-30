@@ -23,6 +23,7 @@
   (`631931d0…`) as the r12 hand-timed render.
 - Only `cad`'s lock moves; `source_commit` is unchanged. Upstream has the
   same `_leaves`, so a resync must keep this patch until upstream has it.
+
 ## Workshop-local: a Print Sheet label keeps its own width (2026-11-30)
 
 - `print-details` `print_sheets.py` packs each Print Piece by the wider of the
