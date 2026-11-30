@@ -218,6 +218,15 @@ def _printable() -> tuple:
     return (PAGE_MM[0] - 2 * MARGIN_MM, PAGE_MM[1] - 2 * MARGIN_MM - HEADER_MM)
 
 
+def label_w(label: str) -> float:
+    """The printed label's width in mm (Helvetica 6 pt, as ``draw``
+    draws it from the piece's left edge): a label wider than its piece needs
+    that room too."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    return stringWidth(label, "Helvetica", 6) * 25.4 / 72.0
+
+
 def pack(items: list) -> tuple:
     """Shelf-pack ``items`` (dicts with width/height) onto pages, tallest
     first. A piece wider than the printable width turns a quarter turn when
@@ -237,7 +246,8 @@ def pack(items: list) -> tuple:
         if width > usable_w or cell_h > usable_h:
             unplaced.append(item)
             continue
-        if x > 0 and x + width > usable_w:
+        cell_w = max(width, label_w(item["label"]))
+        if x > 0 and x + cell_w > usable_w:
             x, y, row = 0.0, y + row + GAP_MM, 0.0
         if y + cell_h > usable_h:
             pages.append(page)
@@ -245,7 +255,7 @@ def pack(items: list) -> tuple:
         page.append({**item, "x": MARGIN_MM + x,
                      "y": PAGE_MM[1] - MARGIN_MM - HEADER_MM - y - height,
                      "placed_w": width, "placed_h": height, "rotated": rotated})
-        x += width + GAP_MM
+        x += cell_w + GAP_MM
         row = max(row, cell_h)
     if page:
         pages.append(page)
@@ -271,7 +281,8 @@ def check_layout(contract: dict, art_dir: Path, sheets: list, unplaced: list) ->
         boxes = []
         for place in sheet["pieces"]:
             left, bottom = place["x"], place["y"]
-            right, top = left + place["placed_w"], bottom + place["placed_h"]
+            right = left + max(place["placed_w"], label_w(place["label"]))
+            top = bottom + place["placed_h"]
             if (left < MARGIN_MM - 1e-6 or right > PAGE_MM[0] - MARGIN_MM + 1e-6
                     or bottom - LABEL_MM < MARGIN_MM - 1e-6 or top > usable_top + 1e-6):
                 failures.append("%s leaves the printable area of sheet %s"
