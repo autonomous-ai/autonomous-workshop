@@ -790,8 +790,12 @@ def _source_tree_files(
 
 
 def _read_relative_regular(
-    root: Path, relative: PurePosixPath, maximum: int = MAX_AGENT_ARTIFACT_BYTES
+    root: Path, relative: PurePosixPath, maximum: Optional[int] = None
 ) -> tuple[bytes, int]:
+    """A regular file under ``root``, up to ``maximum`` bytes (by default
+    the agent artifact limit as it is when called)."""
+    if maximum is None:
+        maximum = MAX_AGENT_ARTIFACT_BYTES
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     directory_flags = flags | getattr(os, "O_DIRECTORY", 0)
     descriptor: Optional[int] = None
