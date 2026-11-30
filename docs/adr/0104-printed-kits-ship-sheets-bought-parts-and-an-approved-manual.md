@@ -1219,6 +1219,56 @@ checked, and the obstacles never stand in for the Part.
     - 3 obstacle sets take a whole offset where main's in-process offset
       happened to be null. It passes every check above.
 
+## Amendment: kit STEPs without pcurves, and a 256 MiB Pack member (2026-11-30, Kyoto kit)
+
+Kyoto's `measure/kit/scene.step` was 201.7 MB and its `print.step`
+270.9 MB, over Factory's 256 MiB per expanded file
+(panda-social-backend `services/import_extract.go`) and its slicer's
+256 MiB STEP bound. 61% of each was pcurves: an edge's 2D copy on each
+face it bounds, which Open CASCADE writes with its own representation
+context and any reader rebuilds from the 3D edge. Written without them,
+the files are 78.8 MB and 106.2 MB.
+
+A rebuilt pcurve is not always the written one. Measured on four files
+(planes, cylinders, cones and B-spline surfaces stay within 0.04 µm):
+
+| File | Largest boundary gap | Worst body, volume | Print gates |
+|---|---|---|---|
+| Kyoto scene and print | 0.24 µm | 1.45e-6 (a 7.4 mm³ piece) | same verdicts |
+| New York scene | 2.6 µm, 2 sphere edges | 4.1e-6 | same verdicts |
+| Beaver coaster Proof | 0.13 mm, spheres | 6.6e-5 | `check_thickness` flips |
+
+BRepCheck calls all of them valid. So:
+
+- **Only the kit's two STEPs, only when they read back the same.**
+  `kit_print.py` writes each with and without pcurves.
+  `step_pcurves.py` reads both back. It keeps the one without pcurves
+  only when it has the same leaf bodies in order, each with the same
+  face count. Each body's volume and area must also be within the
+  host's printed-scene tolerance (1e-5 relative). Every face boundary
+  must be within 1 µm of its 3D edge, sampled at 21 points. Otherwise it
+  keeps the write with pcurves, the write as it was. Kyoto's two STEPs
+  drop them, while New York's and the beaver's keep them.
+- **Recorded.** `print.json` carries `step_writes`, one record per STEP:
+  `write` (`no-pcurves` or `pcurves`), `max_boundary_mm`, `bodies` and, on
+  a fallback, `refused`. The seal prints it. The host does not rerun the
+  comparison. Make acceptance refuses a malformed record, or a
+  `no-pcurves` file holding a pcurve or a gap over 1 µm, and the accepted
+  check and its receipt carry the record. A layout written before it has
+  none.
+- **Every other STEP keeps its pcurves.** cadgen's writer takes
+  `pcurves=None|True|False`; None keeps its rule, dropping them only when
+  every face is planar.
+- **A Pack member may be 256 MiB**, Factory's limit, instead of 95 MiB.
+  The 96 MiB compressed Pack stays under Factory's 100 MiB upload. An
+  agent's own artifact keeps 95 MiB.
+- **Factory's slicer** (`tools/steptess/tessellate.py`, run locally with
+  its worker's arguments) took Kyoto's rewritten scene in 85 s at 3.14M
+  triangles and its print in 122 s at 3.70M, with no defective solid.
+  Its limits are 600 s and 12M triangles.
+- **Reseal.** The change is in the make-round and CAD skills, so their
+  `LOCK.json` changes and a Proof sealed before it must reseal.
+
 ## Not decided here
 
 - The gate and fit constants are the Amsterdam project's, set by the owner

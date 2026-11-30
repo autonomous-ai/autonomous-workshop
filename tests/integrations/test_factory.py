@@ -2579,8 +2579,16 @@ class FactoryReleaseTest(unittest.TestCase):
         receipt = self.writer(FactoryTransport())(self.context, self.release, self.manifest)
         self.assertTrue(receipt.is_verified_draft)
 
+    def test_a_kit_layout_may_say_which_write_of_each_step_it_kept(self):
+        # 2026-11-30: with or without pcurves; it changes nothing that crosses.
+        self.seal_kit_layout(step_writes={"cad/measure/kit/print.step": {
+            "write": "no-pcurves", "max_boundary_mm": 2.4e-4, "bodies": 83}})
+        receipt = self.writer(FactoryTransport())(self.context, self.release, self.manifest)
+        self.assertTrue(receipt.is_verified_draft)
+
     def test_a_kit_layouts_optional_fields_are_still_checked(self):
-        for changes in ({"spares": "some"}, {"shared_prints": {"L37": []}}, {"shared_prints": ["L37"]}):
+        for changes in ({"spares": "some"}, {"shared_prints": {"L37": []}}, {"shared_prints": ["L37"]},
+                        {"step_writes": ["no-pcurves"]}, {"step_writes": {"print.step": {"write": "maybe"}}}):
             self.seal_kit_layout(**changes)
             self.assert_refused_before_any_effect("printed-only primary is malformed")
             shutil.rmtree(self.root / "resealed-product")

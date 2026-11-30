@@ -44,6 +44,15 @@ it as the root ``assembled.step`` the shop's viewer shows. A record without
 it keeps the earlier primary, the layout itself. A kit with Sheets must have one; a kit without
 Sheets is checked when final verification wrote one (current tools always
 do) and otherwise keeps its scene.
+
+Since 2026-11-30 the run-local tool writes each of the two STEPs without
+pcurves when that reads back as the write with them (every face boundary
+within 1 µm of its edge, every body within the printed-scene tolerance),
+and records which write it kept under ``step_writes``. The host does not
+rerun that comparison; it refuses a malformed record, and a file recorded
+``no-pcurves`` that holds a pcurve or a boundary gap over the limit. The
+record rides the accepted check, so the receipt shows it. A layout
+written before it has no record and is accepted as it was.
 """
 
 from __future__ import annotations
@@ -66,6 +75,43 @@ SCENE_STEP_PATH = "measure/kit/scene.step"
 SCENE_PATH = "assembled.step"
 LOOSE = "loose"
 _TOLERANCE = 1e-5
+# step_pcurves.py's boundary limit: a kept write without pcurves rebuilds
+# every face boundary within this of its edge (2026-11-30).
+BOUNDARY_LIMIT_MM = 1e-3
+STEP_WRITES = ("no-pcurves", "pcurves")
+
+
+def check_step_writes(report: Mapping[str, Any], contents: Mapping[str, bytes]) -> dict[str, Any] | None:
+    """The layout's ``step_writes`` record, checked against the sealed
+    bytes of each STEP it names (``contents``), or None for a layout
+    written before it. Raises ContractError naming what is wrong."""
+
+    if "step_writes" not in report:
+        return None
+    writes = report["step_writes"]
+    if not isinstance(writes, Mapping) or set(writes) != set(contents):
+        raise ContractError("%s step_writes must name exactly %s" % (REPORT_PATH, ", ".join(sorted(contents))))
+    for path, record in writes.items():
+        fallback = isinstance(record, Mapping) and record.get("write") == "pcurves"
+        gap = record.get("max_boundary_mm") if isinstance(record, Mapping) else None
+        if (
+            not isinstance(record, Mapping)
+            or set(record) != {"write", "max_boundary_mm", "bodies", *(("refused",) if fallback else ())}
+            or record["write"] not in STEP_WRITES
+            or type(gap) not in (int, float) or not gap >= 0
+            or type(record["bodies"]) is not int or record["bodies"] < 1
+            or (fallback and (not isinstance(record["refused"], str) or not record["refused"].strip()))
+        ):
+            raise ContractError("%s step_writes record for %s is malformed" % (REPORT_PATH, path))
+        if record["write"] == "no-pcurves":
+            if gap > BOUNDARY_LIMIT_MM:
+                raise ContractError(
+                    "%s was kept without pcurves with a %g mm boundary gap, over the %g mm limit"
+                    % (path, gap, BOUNDARY_LIMIT_MM)
+                )
+            if b"PCURVE(" in contents[path]:
+                raise ContractError("%s is recorded written without pcurves but holds one" % path)
+    return {path: dict(record) for path, record in sorted(writes.items())}
 
 
 def expected_copies(contract: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -348,6 +394,12 @@ def verify_made_print_layout(
             "printed_scene_sha256": printed_sha256,
             "pieces": printed_pieces(contract),
         }
+    step_contents = {STEP_PATH: content}
+    if "printed_scene" in report:
+        step_contents[SCENE_STEP_PATH] = printed
+    writes = check_step_writes(report, step_contents)
+    if writes is not None:
+        extra["step_writes"] = writes
     if no_spares:
         extra["spares"] = NO_SPARES
     if shared:
@@ -367,6 +419,7 @@ def verify_made_print_layout(
 
 
 __all__ = ["REPORT_PATH", "SCENE_STEP_PATH", "STEP_PATH", "check_layout_step", "check_printed_scene",
+           "check_step_writes",
            "check_shared_prints",
            "printed_pieces", "expected_bodies", "expected_copies",
            "verify_made_print_layout"]

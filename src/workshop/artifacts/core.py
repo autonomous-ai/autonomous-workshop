@@ -102,9 +102,14 @@ MAX_ENTRIES = 4096
 # evidence deflates well past the old 50 MiB ceiling (ad-astra antisol, 2026-09-21:
 # 208 MB sealed, 65.7 MB deflated), so the ceiling is the transport budget, not a
 # proxy for a tidy product.  MAX_FILE_BYTES and MAX_EXPANDED_BYTES still bound any
-# single member and the whole expansion.
+# single member and the whole expansion.  They are Factory's own import limits
+# (panda-social-backend services/import_extract.go: 256 MiB per expanded entry,
+# 512 MiB in all), which the Pack travels to; its slicer reads a STEP up to the
+# same 256 MiB.  The member limit was 95 MiB, Factory's earlier cap, until a
+# kit's whole-kit STEP met it (Kyoto kit, 2026-11-30).  The 96 MiB compressed
+# ceiling stays below Factory's 100 MiB upload limit.
 MAX_PACK_BYTES = 96 * 1024 * 1024
-MAX_FILE_BYTES = 95 * 1024 * 1024
+MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 # A sealed CAD tree (Make's product tree, an Approved Proof's seed) may hold
 # one whole-kit STEP far above a Pack member: Kyoto kit's one Component's

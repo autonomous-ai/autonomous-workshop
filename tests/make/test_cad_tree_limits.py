@@ -55,7 +55,7 @@ class OneLimitTest(unittest.TestCase):
 
     def test_a_pack_and_the_factory_handoff_keep_their_own_limits(self):
         self.assertEqual((core.MAX_FILE_BYTES, core.MAX_PACK_BYTES, core.MAX_EXPANDED_BYTES),
-                         (95 * 1024 * 1024, 96 * 1024 * 1024, 512 * 1024 * 1024))
+                         (256 * 1024 * 1024, 96 * 1024 * 1024, 512 * 1024 * 1024))
 
 
 class MadeTreeLimitTest(unittest.TestCase):

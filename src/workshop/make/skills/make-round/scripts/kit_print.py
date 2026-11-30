@@ -33,6 +33,15 @@ STEP without the Bought Part bodies ``measure/not-printed.json`` lists, every
 printed body exactly as the scene holds it. Release ships it as the root
 ``assembled.step`` the shop's 3D viewer shows. ``print.json`` records it
 under ``printed_scene`` with the scene it was cut from and what it removed.
+
+Both STEPs are written twice (2026-11-30): with pcurves, as before, and
+without them, which makes a kit STEP about 60% smaller. The one without is
+kept only when ``step_pcurves.py`` reads it back as the other, every face
+boundary within 1 µm of its edge and every body's volume and area within
+the host's printed-scene tolerance; otherwise the one with pcurves is.
+``print.json`` records each file's write under ``step_writes``:
+``"write"`` is ``"no-pcurves"`` or ``"pcurves"``, with the boundary gap
+measured, the body count and, on a fallback, why.
 """
 
 from __future__ import annotations
@@ -40,7 +49,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 KIND = "kit-print-layout"
@@ -161,9 +172,31 @@ def removed_names(requested: list, scene_names: list) -> dict:
     return found
 
 
-def printed_scene(project: Path) -> dict:
+def kept_write(path: Path, write) -> dict:
+    """Write ``path`` by ``write(target, pcurves)`` without pcurves when
+    that reads back as the write with them, else with them; return the
+    ``step_writes`` record of the write kept."""
+
+    checker = _sibling("step_pcurves")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kit-step-", dir=path.parent) as temporary:
+        reference = Path(temporary) / "pcurves.step"
+        candidate = Path(temporary) / "no-pcurves.step"
+        write(reference, None)
+        write(candidate, False)
+        verdict = checker.judge(reference, candidate)
+        os.replace(candidate if verdict["ok"] else reference, path)
+    record = {"write": "no-pcurves" if verdict["ok"] else "pcurves",
+              "max_boundary_mm": verdict["max_boundary_mm"], "bodies": verdict["bodies"]}
+    if not verdict["ok"]:
+        record["refused"] = verdict["refused"]
+    return record
+
+
+def printed_scene(project: Path, writes: dict | None = None) -> dict:
     """Write ``measure/kit/scene.step``: the assembly STEP without the
-    bodies ``measure/not-printed.json`` lists. Return its record."""
+    bodies ``measure/not-printed.json`` lists. Return its record, and put
+    its ``step_writes`` record in ``writes``."""
 
     bought = _sibling("bought_model")
     scene = bought._entry_scene(project)
@@ -174,12 +207,22 @@ def printed_scene(project: Path) -> dict:
     if requested:
         _tool, nodes = bought._walk(bought._read_xcaf(scene))
         names = removed_names(requested, [node[3] for node in nodes if not node[4]])
-        removed = bought.write_printed_only(scene, out, removed_name=lambda name: name in names)
-        if sorted(removed) != sorted(names):
-            raise ValueError("the printed-only scene removed %s, not exactly the not-printed bodies %s"
-                             % (sorted(removed), sorted(names)))
+
+        def write(target: Path, pcurves) -> None:
+            removed = bought.write_printed_only(scene, target, removed_name=lambda name: name in names,
+                                                pcurves=pcurves)
+            if sorted(removed) != sorted(names):
+                raise ValueError("the printed-only scene removed %s, not exactly the not-printed bodies %s"
+                                 % (sorted(removed), sorted(names)))
     else:
-        out.write_bytes(scene.read_bytes())
+        def write(target: Path, pcurves) -> None:
+            if pcurves is None:
+                target.write_bytes(scene.read_bytes())
+            else:
+                bought._write_xcaf(bought._read_xcaf(scene), target, pcurves)
+    record = kept_write(out, write)
+    if writes is not None:
+        writes[SCENE_STEP_PATH] = record
     return {"step": SCENE_STEP_PATH, "sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
             "scene": scene.name, "scene_sha256": hashlib.sha256(scene.read_bytes()).hexdigest(),
             "removed": sorted(requested)}
@@ -239,10 +282,10 @@ def layout(project: Path) -> dict:
     root = Compound(children=children)
     root.label = "print"
     path = project / STEP_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
     from cadgen.step_export import export_build123d_step_file
 
-    export_build123d_step_file(root, path)
+    writes = {STEP_PATH: kept_write(path, lambda target, pcurves: export_build123d_step_file(
+        root, target, pcurves=pcurves))}
     copies = {}
     for sheet in sheets:
         for part, count in sheet["copies"].items():
@@ -252,7 +295,8 @@ def layout(project: Path) -> dict:
     report = {"kind": KIND, "schema_version": SCHEMA_VERSION, "tree_sha256": tree_tool.tree_digest(kit),
               "step": STEP_PATH, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
               "sheets": sheets, "loose": loose, "copies": dict(sorted(copies.items())),
-              "bodies": sorted(names), "printed_scene": printed_scene(project)}
+              "bodies": sorted(names), "printed_scene": printed_scene(project, writes)}
+    report["step_writes"] = dict(sorted(writes.items()))
     if _sibling("kit_sheets").ships_no_spares(kit):
         # ADR 0104 amendment 2026-11-26: the owner-approved kit that ships no spare piece.
         report["spares"] = "none"
@@ -272,6 +316,10 @@ def main(argv=None) -> int:
         return 1
     print("kit print layout: %d bodies, %d Sheet(s), %d loose Part(s) -> %s; printed-only scene -> %s"
           % (len(report["bodies"]), len(report["sheets"]), len(report["loose"]), STEP_PATH, SCENE_STEP_PATH))
+    for step, record in report["step_writes"].items():
+        print("  %s written %s (largest boundary gap %g mm)%s"
+              % (step, "without pcurves" if record["write"] == "no-pcurves" else "with pcurves",
+                 record["max_boundary_mm"], ": " + record["refused"] if record.get("refused") else ""))
     return 0
 
 

@@ -1454,7 +1454,7 @@ def _is_bought(name: str) -> bool:
     return name == GROUP_LABEL or name.startswith(OCCURRENCE_PREFIX)
 
 
-def _write_xcaf(document, path: Path) -> None:
+def _write_xcaf(document, path: Path, pcurves=None) -> None:
     if CADGEN_SRC.is_dir() and str(CADGEN_SRC) not in sys.path:
         sys.path.insert(0, str(CADGEN_SRC))
     try:
@@ -1462,7 +1462,8 @@ def _write_xcaf(document, path: Path) -> None:
     except ImportError:
         write_xcaf_doc_step_file = None
     if write_xcaf_doc_step_file is not None:
-        write_xcaf_doc_step_file(document, path, originating_system="workshop printed-only primary")
+        write_xcaf_doc_step_file(document, path, originating_system="workshop printed-only primary",
+                                 pcurves=pcurves)
         return
     x = _xcaf()  # pragma: no cover - the CAD skill always ships cadgen
     writer = x["STEPCAFControl_Writer"]()
@@ -1498,14 +1499,15 @@ def _only_removed(nodes, start: int, is_removed) -> bool:
     return bool(leaves) and all(is_removed(node[3]) for node in leaves)
 
 
-def write_printed_only(scene: Path, out: Path, removed_name=None) -> list[str]:
+def write_printed_only(scene: Path, out: Path, removed_name=None, pcurves=None) -> list[str]:
     """Write ``scene`` without its bought group and bought leaves to ``out``;
     return the bought leaf names it removed, in file order.
 
     ``removed_name`` replaces the bought-name test: a kit's printed-only
     scene (Workshop ADR 0104, 2026-11-23) removes the leaves its
     ``not-printed.json`` names instead. A group whose every leaf is removed
-    goes with them, never left behind as an empty body."""
+    goes with them, never left behind as an empty body. ``pcurves`` is the
+    STEP writer's (None: its own rule)."""
 
     is_removed = _is_bought if removed_name is None else removed_name
 
@@ -1544,7 +1546,7 @@ def write_printed_only(scene: Path, out: Path, removed_name=None) -> list[str]:
             tool.RemoveShape(referred, True)
     tool.UpdateAssemblies()
     out.parent.mkdir(parents=True, exist_ok=True)
-    _write_xcaf(document, out)
+    _write_xcaf(document, out, pcurves)
     _tool, after = _walk(_read_xcaf(out))
     left = [node[3] for node in after if not node[4]]
     if any(is_removed(node[3]) for node in after) or len(left) != kept:

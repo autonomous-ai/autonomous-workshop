@@ -183,7 +183,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(entry["maxItems"], 4096)
         self.assertEqual(
             entry["items"]["properties"]["bytes"]["maximum"],
-            95 * 1024 * 1024,
+            256 * 1024 * 1024,
         )
         self.assertEqual(
             schema["properties"]["total_bytes"]["maximum"],

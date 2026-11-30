@@ -737,8 +737,8 @@ checks the per-part thickness and overhang reports the review binds, their
 fixed 0.4 mm profile, and that every cited report passed, before accepting the
 same proposal.
 
-Host-selected product artifacts share the package contract's 95 MiB per-file
-limit while the durable run retains its 128 MiB cumulative referenced-artifact
+Host-selected product artifacts keep a 95 MiB per-file limit (the package
+contract's until 2026-11-30, when a Pack member became Factory's 256 MiB) while the durable run retains its 128 MiB cumulative referenced-artifact
 budget. This allows real CAD and render files larger than the former 16 MiB
 contract mismatch without making storage unbounded.
 
@@ -1462,7 +1462,8 @@ Factory transport opts into compressed Packs only when an uncompressed Pack
 would exceed the existing 50 MiB upload cap. Level-9 ZIP DEFLATE preserves all
 files and the logical manifest identity; small/default Packs retain their
 historical ZIP_STORED bytes. Validation enforces one compression method,
-canonical headers/order, exact file hashes, the 95 MiB per-file and 512 MiB
+canonical headers/order, exact file hashes, the 256 MiB per-file (95 MiB before
+2026-11-30) and 512 MiB
 expanded-tree caps, and exact archive reconstruction. Compressed byte identity
 is tied to the compressor implementation, not promised across zlib versions;
 the actual uploaded archive hash remains part of effect reconciliation.

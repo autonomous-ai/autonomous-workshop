@@ -318,7 +318,18 @@ def write_xcaf_doc_step_file(
     source_path: str | None = None,
     source_hash: str | None = None,
     logger: object | None = None,
+    pcurves: bool | None = None,
 ) -> str:
+    """Write ``doc`` as text STEP to ``output_path`` and return its hash.
+
+    ``pcurves`` chooses whether each edge also carries its 2D copy on every
+    face it bounds: None keeps them unless every face is planar, True always
+    writes them, False never does. Workshop (2026-11-30): only a kit's two
+    whole-kit STEPs ask for False, and only keep that write when it reads
+    back to the same boundaries and bodies; a reader rebuilds a dropped
+    pcurve, and on a sphere bounded by a B-spline edge the rebuilt one can
+    sit 0.1 mm off it.
+    """
     from build123d.exporters3d import (
         APIHeaderSection_MakeHeader,
         IFSelect_ReturnStatus,
@@ -351,7 +362,9 @@ def write_xcaf_doc_step_file(
     STEPCAFControl_Controller.Init_s()
     STEPControl_Controller.Init_s()
     IGESControl_Controller.Init_s()
-    Interface_Static.SetIVal_s("write.surfacecurve.mode", 0 if _all_faces_planar(doc) else 1)
+    if pcurves is None:
+        pcurves = not _all_faces_planar(doc)
+    Interface_Static.SetIVal_s("write.surfacecurve.mode", 1 if pcurves else 0)
     Interface_Static.SetIVal_s("write.precision.mode", PrecisionMode.AVERAGE.value)
     with (logger.timed(f"transfer XCAF to STEP model {output_path.name}") if logger is not None else nullcontext()):
         writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs)
@@ -416,6 +429,7 @@ def export_build123d_step_file(
     source_path: str | None = None,
     source_hash: str | None = None,
     logger: object | None = None,
+    pcurves: bool | None = None,
 ) -> str:
     """Write a build123d shape to a text STEP file (no scene), returning its hash.
 
@@ -430,4 +444,5 @@ def export_build123d_step_file(
         source_path=source_path,
         source_hash=source_hash,
         logger=logger,
+        pcurves=pcurves,
     )
