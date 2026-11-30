@@ -3,7 +3,7 @@
   "schema_version": 1,
   "skills": {
     "cad": {
-      "sha256": "8ce8c2af12c8c06ae5278c5b0fde847d1cb890cdb3040fc39399c273ea14cc4e",
+      "sha256": "850cf383fbc488a685c0a195159ae5e627a38724810ff04c98a72c91e4115c6b",
       "source_commit": "69d083d6fdfe76bcedfbdc726bd3444bd811876c",
       "source_url": "https://github.com/autonomous-ai/autonomous-product-to-cad"
     },

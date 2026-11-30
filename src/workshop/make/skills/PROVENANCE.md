@@ -1,5 +1,28 @@
 # Shared skill provenance
 
+## Workshop-local: `render_review` places a leaf without deep-copying the tree (2026-11-30)
+
+- **Local patch to upstream `cad`.** `_leaves` placed each assembly leaf
+  with build123d's `Shape.moved`. That deep-copies the leaf (a
+  `BRepBuilderAPI_Copy`) before it replaces the copy's B-rep with
+  `wrapped.Moved(location)`. A leaf's attributes reach its parent assembly,
+  so every leaf copied the whole tree, quadratic in the leaf count. The
+  Kyoto kit's 120-Part assembly reference took 42:35 at one thread and
+  35 GB RSS. Sampled stacks put almost all of it in that copy, and the
+  build took 4.8 s.
+- `_placed` now builds the leaf's build123d topology class around that
+  same `wrapped.Moved(location)` TopoDS, with the leaf's colour and label.
+  A leaf that class cannot hold falls back to `moved`. The triangles and
+  the tessellation cache key (`shape_identity` of the placed TopoDS) are
+  unchanged.
+- **Evidence.** `tests/make/test_render_review_leaf_placement.py`
+  compares old and new leaves: same identity, colour, label and
+  triangles, the same PNG bytes, and no B-rep copy on the new path. On a
+  copy of the Kyoto kit Proof the -78,22 render took 1:31 to 1:59 and 2 GB, against
+  42:35 and 35 GB before. Its PNG has the same sha256
+  (`631931d0…`) as the r12 hand-timed render.
+- Only `cad`'s lock moves; `source_commit` is unchanged. Upstream has the
+  same `_leaves`, so a resync must keep this patch until upstream has it.
 ## Workshop-local: a Print Sheet label keeps its own width (2026-11-30)
 
 - `print-details` `print_sheets.py` packs each Print Piece by the wider of the
