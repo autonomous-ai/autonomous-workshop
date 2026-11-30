@@ -1480,7 +1480,13 @@ refuse after the seal. It runs the code that refuses each one:
   `SEED-PRODUCT.json`'s concept (one signature component, no hedged
   number);
 - `check_critic_requirements` on `CRITIC.json`: one `{id, verdict, note}`
-  row for each contract requirement, the rows DETECT reads.
+  row for each contract requirement, the rows DETECT reads;
+- for a contract with a `print` section, `snap/iso.png` (the cover the
+  seeded build ships) and `snap/signature.png` rendered with
+  `render_review --finished` and recorded in `measure/finished-renders.json`
+  with their current bytes, the iso drawing every Print Piece (ADR 0103
+  amendment B; proof-prompt.md says how). The sealed contract images stay
+  plastic.
 
 **The seal replaces the contract's images with the approved Proof** (ADR
 0103, APPROVAL schema 4). Every Reference Image is re-rendered from the

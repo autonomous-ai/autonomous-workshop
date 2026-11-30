@@ -221,7 +221,19 @@ which are missing:
   component mates with another or is named by `interaction`, and no
   component is larger than `envelope_mm`;
 - `<OUT>/snap/iso.png` and `<OUT>/snap/signature.png`, the renders the
-  owner approves;
+  owner approves. A seeded build ships `snap/iso.png` unchanged as the
+  product's cover. For a contract with a `print` section, render both
+  with `--finished`, so they show the kit with its paper applied (ADR
+  0103 amendment B). For example, at the assembly Reference Camera:
+  `uv run python src/workshop/make/skills/cad/scripts/render_review
+  <OUT>/<assembly entry>.step.py --finished --contract <CONTRACT> --view
+  iso=<AZ>,<EL> --size 1400 -o <OUT>/snap`. Render the signature with
+  `--view signature=<AZ>,<EL>`, from the signature Component's
+  `part_<id>.step.py` or the assembly entry, at least 1200 px. Each
+  finished image is recorded in `<OUT>/measure/finished-renders.json`.
+  The seal refuses a cover that is not recorded finished with its current
+  bytes, or whose `iso.png` leaves out any Print Piece, so never edit
+  either image after its render;
 - for a contract with a Coupled Interface: `<OUT>/measure/motion.json`
   passing `check_motion`, then `motion_presentation.py <OUT>`'s
   `snap/motion.gif` and `snap/MOTION-EVIDENCE.json`; the Proof Critic

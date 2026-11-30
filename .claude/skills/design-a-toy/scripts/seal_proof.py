@@ -420,8 +420,8 @@ def check_seed_inputs(proof: Path, design_contract: dict) -> dict:
 
     from workshop.errors import ContractError
     from workshop.wish.seed import (SEED_PRODUCT, check_seed_product, describe_check_inputs,
-                                    missing_check_inputs, presentation_render_problems,
-                                    required_check_inputs)
+                                    finished_render_problems, missing_check_inputs,
+                                    presentation_render_problems, required_check_inputs)
 
     missing = missing_check_inputs(proof, design_contract)
     if missing:
@@ -431,6 +431,12 @@ def check_seed_inputs(proof: Path, design_contract: dict) -> dict:
     if renders:
         raise Refusal("the Make finalizer would refuse the Proof's renders, which a seeded run ships "
                       "unchanged: %s; render them again from the Proof" % "; ".join(renders))
+    finished = finished_render_problems(proof, design_contract)
+    if finished:
+        # ADR 0103 amendment (2026-11-30): the cover a kit with Print Pieces
+        # ships shows them, as the buyer finishes it.
+        raise Refusal("the Proof's renders are not the finished kit, and a seeded run ships them as its "
+                      "cover: %s" % "; ".join(finished))
     try:
         product = check_seed_product((proof / SEED_PRODUCT).read_bytes())
     except ContractError as exc:

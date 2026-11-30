@@ -106,6 +106,8 @@ class ApprovedProofReviewTest(unittest.TestCase):
         self.assertEqual(Path(stance[2]).name, "part_body.step.py")
         self.assertIn("--sheet", stance)
         self.assertEqual(Path(posed[2]).name, "display_pose_body.step.py")
+        # ADR 0103 amendment B: beside a plastic approved side, no paper.
+        self.assertIn("\nPAPER = False\n", Path(posed[2]).read_text())
         self.assertEqual(Path(approved[2]).name, "approved_pose_body.step.py")
         self.assertIn("--view=90,15", approved)
         self.assertEqual(Path(approved[approved.index("-o") + 1]).name, "approved-proof")
@@ -227,6 +229,8 @@ class ContractImageReviewTest(ApprovedProofReviewTest):
         self.assertEqual(summary["visual"]["status"], "pending")
         renders = [c for c in calls if Path(c[1]).name == "render_review"]
         self.assertEqual([Path(c[2]).name for c in renders], ["part_body.step.py", "display_pose_body.step.py"])
+        # ADR 0103 amendment B: the sealed contract image is plastic, so is the model.
+        self.assertIn("\nPAPER = False\n", Path(renders[1][2]).read_text())
         packet = json.loads(Path(summary["visual"]["packet"]).read_text())
         record = self._record()
         self.assertEqual((packet["basis"], packet["references"]), ("approved-proof", {}))

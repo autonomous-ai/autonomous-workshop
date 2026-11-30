@@ -251,6 +251,50 @@ class SealProofTest(unittest.TestCase):
         (self.proof / "measure/notes.txt").write_text("x")
         self.assertEqual(self._verify(), 0, self.stderr)
 
+    def _finished(self, *, iso_pieces=("sky", "notice"), **override):
+        """``measure/finished-renders.json`` as render_review --finished
+        writes it for the Proof's two covers."""
+        images = {name: {"mode": "finished", "sha256": sha(self.proof / name), "source": "proof.step.py",
+                         "camera": [-62, 32], "size": 1400, "decals": 2,
+                         "pieces": list(iso_pieces if name == "snap/iso.png" else ())}
+                  for name in ("snap/iso.png", "snap/signature.png")}
+        images.update(override)
+        (self.proof / "measure/finished-renders.json").write_text(json.dumps(
+            {"schema_version": 1, "kind": "render-review-finished-v1", "images": images}))
+
+    def test_seal_refuses_a_kit_with_paper_whose_cover_is_not_finished(self):
+        # ADR 0103 amendment B (New York kit, 2026-11-30): the cover a seeded
+        # kit ships is the Proof's snap/iso.png, which showed no paper.
+        self.design_contract = {"print": {"pieces": [{"id": "sky"}, {"id": "notice"}]}}
+        for why, arrange in (
+                ("has no measure/finished-renders.json", lambda: None),
+                ("snap/signature.png (the signature render) was not rendered finished",
+                 lambda: self._finished(**{"snap/signature.png": {"mode": "plain"}})),
+                ("snap/iso.png (the product render) changed after its finished render",
+                 lambda: (self._finished(), (self.proof / "snap/iso.png").write_bytes(
+                     presentation_png(800, 800, shade=9)))),
+                ("draws 1 of the contract's Print Pieces nowhere: notice",
+                 lambda: self._finished(iso_pieces=("sky",)))):
+            with self.subTest(why=why):
+                SealProofTest._check_inputs(self)
+                (self.proof / "measure/finished-renders.json").unlink(missing_ok=True)
+                arrange()
+                self.batch_calls = []
+                self.assertEqual(self._seal(), 1)
+                self.assertIn("the Proof's renders are not the finished kit", self.stderr)
+                self.assertIn(why, self.stderr)
+                self.assertEqual(self.batch_calls, [], "refused before the seeded batch")
+
+    def test_seal_takes_a_finished_cover_and_never_reads_the_record_without_paper(self):
+        self.design_contract = {"print": {"pieces": [{"id": "sky"}, {"id": "notice"}]}}
+        self._finished()
+        self.assertEqual(self._seal(), 0, self.stderr)
+        # A kit without Print Pieces (Amsterdam, Miami, Kyoto): no record
+        # needed, and a stale or plain one is never read.
+        self.design_contract = {}
+        (self.proof / "measure/finished-renders.json").write_text("not json")
+        self.assertEqual(self._seal(), 0, self.stderr)
+
     def test_seal_refuses_renders_the_make_finalizer_would_refuse(self):
         # Amsterdam kit, 2026-11-18: a 900x900 snap/signature.png passed the
         # seal and failed the Make finalizer after a 4.7-hour seeded build.
