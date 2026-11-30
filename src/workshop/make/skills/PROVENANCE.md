@@ -1,5 +1,17 @@
 # Shared skill provenance
 
+## Workshop-local: a Print Sheet label keeps its own width (2026-11-30)
+
+- `print-details` `print_sheets.py` packs each Print Piece by the wider of the
+  piece and its printed label (`label_w`, the 6 pt Helvetica id `draw` prints
+  from the piece's left edge), and `check_layout` checks that same box. A
+  narrow piece with a long label no longer lets neighbouring labels overlap or
+  run past the printable width. No limit or check is loosened. Only new runs
+  and re-installed project copies get the new bytes.
+- Verified: `tests/make/test_print_sheets_layout.py` (one new case, ten 5 mm
+  pieces with ~30 mm labels; it failed on the old bytes) and
+  `tools/verify_skill_locks.py`.
+
 ## Workshop-local: a print recess's tag is the volume its cut removed (2026-11-30)
 
 - `print-details` `_place_cuts` tags a `print-recess` with the host's own volume

@@ -157,6 +157,30 @@ class PrintSheetLayoutTest(unittest.TestCase):
         placed = [p for s in report["sheets"] for p in s["pieces"] if p["id"] == "open-book"][0]
         self.assertTrue(placed["rotated"])
 
+    def test_a_label_wider_than_its_piece_keeps_its_own_room(self):
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        # Narrow 5 mm pieces whose 6 pt Helvetica labels are some 30 mm wide:
+        # each label is drawn from its piece's left edge, so the packer must
+        # reserve the label's width, not only the piece's.
+        items = [{"key": ("strip", n), "label": "a-very-long-strip-label %d/10" % n,
+                  "width": 5.0, "height": 20.0} for n in range(1, 11)]
+        pages, unplaced = self.tool["pack"](items)
+        self.assertEqual(unplaced, [])
+        right_edge = self.tool["PAGE_MM"][0] - self.tool["MARGIN_MM"]
+        for page in pages:
+            spans = []
+            for place in page:
+                label_w = stringWidth(place["label"], "Helvetica", 6) * 25.4 / 72.0
+                self.assertGreater(label_w, place["placed_w"])
+                left, right = place["x"], place["x"] + max(place["placed_w"], label_w)
+                self.assertLessEqual(right, right_edge + 1e-6, place["label"])
+                for other_left, other_right, other_y, other in spans:
+                    if abs(other_y - place["y"]) < 1e-6:
+                        self.assertTrue(right <= other_left or other_right <= left,
+                                        "%s overlaps %s" % (place["label"], other))
+                spans.append((left, right, place["y"], place["label"]))
+
     # -- failures ----------------------------------------------------------------
 
     def test_every_layout_failure_is_named(self):
