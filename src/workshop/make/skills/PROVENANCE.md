@@ -1,5 +1,17 @@
 # Shared skill provenance
 
+## Workshop-local: a decal on a wall's inner face draws through its window (2026-11-30, ADR 0103 amendment B)
+
+- `cad/scripts/render_review`: `_paint_decals` no longer culls a `quad` or
+  `oval` decal that faces away from the viewer. Window glass on a wall's
+  inner face is seen from outside through the window hole, and the
+  finished cover left it out. Every decal now draws from both sides and
+  only the depth test hides it, so a decal behind solid geometry stays
+  hidden. A back-facing quad shows its art as a textured face does from
+  behind, lit on the viewer's side; a `card` still reads unmirrored.
+- `print-details/scripts/print_details.py`: the decal comment says so.
+  No gate reads a decal; no verdict changes.
+
 ## Workshop-local: a finished-look cover, plastic reviews beside the Approved Proof (2026-11-30)
 
 - `cad` `render_review --finished` renders an assembly entry with every

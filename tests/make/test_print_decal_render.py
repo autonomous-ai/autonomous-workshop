@@ -194,6 +194,30 @@ class DecalRenderTest(unittest.TestCase):
         red, _green, blue = self.centre(out / "az-90_el90.png")
         self.assertLess(abs(red - blue), 40)
 
+    # Glass behind a window: the decal on a wall's inner face, seen from
+    # outside, faces away from the viewer. It draws through the hole and the
+    # depth test still hides it behind the solid wall.
+
+    def glass(self, hole):
+        (self.project / "part_box.step.py").write_text(GLASS % {"hole": hole})
+        out = self.render("part_box.step.py", "-90,0")
+        return self.centre(out / "az-90_el0.png")
+
+    def test_glass_on_a_walls_inner_face_shows_through_its_window(self):
+        red, green, blue = self.glass(True)
+        self.assertGreater(red, 150)
+        self.assertLess(green, 40)
+        self.assertLess(blue, 40)
+
+    def test_a_decal_behind_a_solid_wall_stays_hidden(self):
+        red, _green, blue = self.glass(False)
+        self.assertLess(abs(red - blue), 40)
+
+    def test_a_decal_seen_from_behind_through_solid_stays_hidden(self):
+        out = self.render("part_box.step.py", "-90,-90")
+        red, _green, blue = self.centre(out / "az-90_el-90.png")
+        self.assertLess(abs(red - blue), 40)
+
 
 ASSEMBLY = '''import importlib.util
 from pathlib import Path
@@ -221,6 +245,19 @@ def assembly_pose(shape, pose, instance=1):
     return shape.moved(Location((100 * instance, 0, 0)))
 '''
 
+# A closed hollow box, walls 2 mm: the sky lies in a recess on the front
+# wall's inner face, and with `hole` an 8 mm window opens through that wall.
+GLASS = '''from build123d import *
+from features import print_details
+pd = print_details.Details(nozzle=0.4)
+
+def gen_step():
+    body = Pos(0, 0, 20) * Box(60, 60, 40) - Pos(0, 0, 20) * Box(56, 56, 36)
+    body = pd.print_recess(body, "sky", (0, -28, 20))
+    if %(hole)s:
+        body = body - Pos(0, -29, 20) * Box(8, 4, 8)
+    return body
+'''
 
 if __name__ == "__main__":
     unittest.main()

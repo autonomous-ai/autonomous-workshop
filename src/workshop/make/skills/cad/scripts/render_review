@@ -429,10 +429,14 @@ def _paint_decals(decals, pixels, depths, toward_viewer, right, up, scale, x_off
         if length < 1e-12:
             continue
         normal /= length
+        # Every decal draws from both sides; the depth test alone hides one
+        # behind solid geometry. Glass on a wall's inner face is seen from
+        # outside through its window hole, so a back-facing quad must draw.
         facing = float(normal @ toward_viewer)
-        if decal["mode"] != "card" and facing <= 1e-9:
+        if abs(facing) <= 1e-9:
             continue
-        flip = facing < 0
+        back = facing < 0
+        flip = back and decal["mode"] == "card"
         corners = np.array([origin, origin + u, origin + u + v, origin + v])
         xs = corners @ right * scale + x_offset
         ys = y_offset - corners @ up * scale
@@ -460,7 +464,7 @@ def _paint_decals(decals, pixels, depths, toward_viewer, right, up, scale, x_off
         s0, s1, t0, t1 = decal["crop"]
         across = 1.0 - a[visible] if flip else a[visible]
         colour = _sample(decal["image"], s0 + across * (s1 - s0), t0 + b[visible] * (t1 - t0))
-        shade = _brightness((normal if not flip else -normal)[None, :], light, toward_viewer)[0]
+        shade = _brightness((-normal if back else normal)[None, :], light, toward_viewer)[0]
         target = pixels[top:bottom + 1, left:rightmost + 1]
         target[visible] = np.clip(np.rint(colour * shade), 0, 255).astype(np.uint8)
         window[visible] = np.maximum(window[visible], depth[visible])
