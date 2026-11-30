@@ -1866,6 +1866,30 @@ class AgentRunTest(unittest.TestCase):
             with self.assertRaisesRegex(StateConflict, "byte limit"):
                 run.snapshot()
 
+    def test_a_verified_make_tree_file_seals_up_to_the_cad_limit(self):
+        # Kyoto kit (2026-11-30): a Make product tree's whole-kit STEP is far
+        # above the agent artifact limit. The host seals each file of the
+        # verified tree up to the sealed CAD limit and reads it back on every
+        # load; an agent's own artifact keeps its limit.
+        run = self.create()
+        tree_file = self.artifact(run, "wish", name="product/assembled.step", content=b"s" * 48)
+        with patch.multiple(agent_run_module, MAX_AGENT_ARTIFACT_BYTES=32, MAX_CAD_FILE_BYTES=48):
+            agents_own = self.outcome(run, "wish", "match", name="big.json", content=b"a" * 48)
+            with self.assertRaisesRegex(ArtifactError, "byte limit"):
+                run.apply_outcome(agents_own, gate=self.gate(run, agents_own), additional_artifacts=())
+            over = self.artifact(run, "wish", name="product/over.step", content=b"o" * 49)
+            outcome = self.outcome(run, "wish", "match")
+            full_subject = "f" * 64
+            with self.assertRaisesRegex(ArtifactError, "byte limit"):
+                run.apply_outcome(outcome, gate=self.gate(run, outcome, subject=full_subject),
+                                  gate_subject_sha256=full_subject, additional_artifacts=(over,))
+            checkpoint = run.apply_outcome(outcome, gate=self.gate(run, outcome, subject=full_subject),
+                                           gate_subject_sha256=full_subject,
+                                           additional_artifacts=(tree_file,))
+            self.assertIn(tree_file.path, [item.path for item in checkpoint.stage_artifacts["wish"]])
+            reopened = AgentRun.open(self.run_root, host_state_root=self.host_state_root)
+            self.assertEqual(reopened.snapshot().stage, "match")
+
     def test_token_run_keeps_per_file_and_credential_safety_checks(self):
         (self.skill / "references" / "token-budget-v1.md").write_bytes(b"token allowance\n")
         run = self.create()

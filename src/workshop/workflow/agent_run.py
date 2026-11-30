@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from workshop.artifacts import MAX_FILE_BYTES, assert_packable_content
+from workshop.artifacts.core import MAX_CAD_FILE_BYTES
 from workshop.contributors.extensions import (
     fingerprint_extension_skill,
     load_inventor_extension_bundles,
@@ -2127,8 +2128,12 @@ class AgentRun:
             artifact = AgentArtifact(item["path"], item["sha256"])
             if artifact.path in by_path or type(item["size"]) is not int:
                 raise StateConflict("agent run sealed artifact inventory is invalid")
+            # Its size was admitted when it was sealed (a host-sealed Make
+            # product file up to the CAD limit); here only its bytes count.
             content, size = _read_relative_regular(
-                self.run_root, _safe_relative(artifact.path, "agent artifact path")
+                self.run_root,
+                _safe_relative(artifact.path, "agent artifact path"),
+                max(MAX_AGENT_ARTIFACT_BYTES, MAX_CAD_FILE_BYTES),
             )
             _reject_private_agent_bytes(artifact.path, content)
             if size != item["size"] or _sha256(content) != artifact.sha256:
@@ -2873,9 +2878,14 @@ class AgentRun:
         existing = {item["path"]: item for item in payload["sealed_artifacts"]}
         additions: list[dict[str, Any]] = []
         total = sum(item["size"] for item in payload["sealed_artifacts"])
-        for artifact in tuple(outcome.artifacts) + tuple(additional_artifacts):
+        # An agent's own artifact keeps the agent artifact limit; a host-derived
+        # one (each file of a verified Make product tree) the sealed CAD limit.
+        limits = [MAX_AGENT_ARTIFACT_BYTES] * len(outcome.artifacts) + [
+            max(MAX_AGENT_ARTIFACT_BYTES, MAX_CAD_FILE_BYTES)
+        ] * len(additional_artifacts)
+        for artifact, limit in zip(tuple(outcome.artifacts) + tuple(additional_artifacts), limits):
             relative = _safe_relative(artifact.path, "agent artifact path")
-            content, size = _read_relative_regular(self.run_root, relative)
+            content, size = _read_relative_regular(self.run_root, relative, limit)
             _reject_private_agent_bytes(artifact.path, content)
             if _sha256(content) != artifact.sha256:
                 raise ArtifactError("agent artifact hash does not match its bytes")

@@ -7,12 +7,30 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from workshop._validation import bounded_text, copy_json_mapping
-from workshop.artifacts.core import ArtifactManifest, build_artifact_manifest
+from workshop.artifacts.core import (
+    MAX_CAD_FILE_BYTES,
+    MAX_CAD_TOTAL_BYTES,
+    ArtifactManifest,
+    build_artifact_manifest,
+)
 from workshop.errors import ArtifactError, ContractError
 
 
+def made_manifest(root: Path, created_at: str) -> ArtifactManifest:
+    """The manifest of a Make product tree, under the sealed CAD tree
+    limits: a one-Component kit's whole-kit STEP is far above a Pack
+    member (Kyoto kit, 2026-11-30)."""
+
+    return build_artifact_manifest(
+        root,
+        created_at=created_at,
+        maximum_file_bytes=MAX_CAD_FILE_BYTES,
+        maximum_total_bytes=MAX_CAD_TOTAL_BYTES,
+    )
+
+
 def _fresh_manifest(root: Path, manifest: ArtifactManifest) -> ArtifactManifest:
-    current = build_artifact_manifest(root, created_at=manifest.created_at)
+    current = made_manifest(root, created_at=manifest.created_at)
     if current.to_dict() != manifest.to_dict():
         raise ArtifactError("artifact bytes changed after the job completed")
     return current
@@ -44,7 +62,7 @@ class Made:
         root = Path(artifact_root).resolve(strict=True)
         return cls(
             root,
-            build_artifact_manifest(root, created_at="content-addressed"),
+            made_manifest(root, created_at="content-addressed"),
             product,
         )
 
@@ -56,4 +74,4 @@ class Made:
         _fresh_manifest(self.artifact_root, self.artifact_manifest)
 
 
-__all__ = ["Made"]
+__all__ = ["Made", "made_manifest"]

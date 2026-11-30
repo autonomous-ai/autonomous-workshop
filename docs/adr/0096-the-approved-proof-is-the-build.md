@@ -740,3 +740,27 @@ per-file seed limit.
   a seed STEP larger than that would have failed on resume.
 - **Unchanged.** Agent artifacts, the Make output manifest and Factory
   packing keep their own limits. No gate changes.
+
+## Amendment: Make acceptance reads a sealed CAD tree under the seed limits (2026-11-30, Kyoto kit)
+
+The seed limits fit Kyoto, but its built STEP, about the size of the approved
+one, would then have met Make acceptance's 95 MiB file limit. The STEP
+colour reader would also have read it as a file without colours, because it
+silently skipped anything over 64 MiB.
+
+- **One definition.** `workshop.artifacts.core` defines
+  `MAX_CAD_FILE_BYTES` (512 MiB) and `MAX_CAD_TOTAL_BYTES` (1 GiB). The seed
+  limits are these same two constants.
+- **Where they apply.** Every check of a Make product tree uses them:
+  - The run-local finalizer's product tree and Made manifest. The finalizer
+    cannot import `workshop`, so it mirrors the numbers and a test keeps
+    them equal.
+  - Host `Made` and native Make's `validate_product_tree` and its parts.
+  - The CAD verifier's STEP compare.
+  - Each tree file the host seals as an agent artifact, both when it is
+    sealed and when it is read back.
+- **Unchanged.** An agent's own artifacts keep the agent-artifact limit.
+  Other trees keep the finalizer's file limit. A Pack and the Factory
+  handoff keep 95 MiB per file and 96 MiB per Pack.
+- **Colours fail loudly.** `read_step_part_colors` refuses a STEP above
+  the file limit with a ValueError. It no longer returns no colours.
