@@ -106,6 +106,21 @@ class PrintPieceFeatureTest(unittest.TestCase):
         self.assertIn("FAIL cloud: part_panel makes no print feature for this stand piece; add it "
                       "with pd.print_slot(...)", done.stdout)
 
+    def test_a_part_inside_the_recess_below_the_surface_still_fails_at_one_percent(self):
+        # The sky recess is 20.2 x 30.2 x 0.6 under the top face at Z 20. A
+        # 2.5 x 3 x 0.6 plug wholly below the surface is 1.2% of it: filled.
+        done = self.gate(extra="body = body.fuse(Pos(-30, 0, 19.7) * Box(2.5, 3, 0.6))")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL sky: print-recess at part_panel.step.py:7; its recess is filled again: 1%",
+                      done.stdout)
+
+    def test_a_part_that_only_covers_the_recess_mouth_passes(self):
+        # A lid over the whole mouth, from the surface up, fills none of the
+        # recess: the cutter's 0.3 mm start above the face is not recess.
+        done = self.gate(extra="body = body.fuse(Pos(-30, 0, 20.5) * Box(24, 34, 1))")
+        self.assertIn("PASS sky:", done.stdout, done.stdout + done.stderr)
+        self.assertNotIn("FAIL sky", done.stdout)
+
     def test_a_block_of_the_wrong_size_is_refused_where_it_is_made(self):
         done = self.gate(book_width=12)
         self.assertNotEqual(done.returncode, 0)
