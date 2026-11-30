@@ -411,6 +411,15 @@ Component Review and the assembly look, replacing ADR 0102's in-run STEP
 render and `approved/assembly/`. `verify_made_seed` refuses a packet that
 does not bind them. Before the seal a Proof is still never a Reference
 Image. Schema 2 and 3 seals are unchanged.
+Its 2026-11-30 (B) amendment keeps those images plastic and makes the
+cover show the paper: for a contract with a `print` section the Proof
+renders `snap/iso.png` and `snap/signature.png` with `render_review
+--finished`, which places every Component's Print Pieces by its
+`assembly_pose` and records each image in `measure/finished-renders.json`.
+The seal refuses such a contract whose covers are not recorded finished
+with their current bytes, or whose iso.png misses a Print Piece. A seed
+deviation's Component Review draws no paper beside the plastic Approved
+Proof. Kits without a `print` section are unchanged.
 ADR 0106 adds a host-side timing ledger, `$WORKSHOP_HOME/timing/ledger.jsonl`:
 seeded batch steps, seal_proof commands, make_round modes, the kit tools,
 publish and `workshop wish`/`fix` stage operations append one row each with

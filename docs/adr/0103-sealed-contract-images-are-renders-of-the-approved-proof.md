@@ -185,3 +185,48 @@ the tree check.
   still applies.
 
 No gate, image byte, identity or schema changes.
+
+## Amendment 2026-11-30 (B): the cover shows the paper, the reviews stay plastic
+
+A seeded kit ships the Proof's `snap/iso.png` unchanged as its Factory
+cover (`wish/seed.py` `CHECK_INPUTS`, `integrations/factory.py`
+`_sealed_make_output_cover`). Every renderer drew it plastic only:
+`render_review` draws no Print Piece on an assembly entry, and STEP holds
+none. A kit with Print Sheets (ADR 0091) was therefore listed without its
+awnings, murals and window glass. The New York kit was the first with
+paper. Amsterdam, Miami and Kyoto have no `print` section.
+
+- **Finished look.** `render_review --finished` renders an assembly entry
+  with every Component's Print Pieces. Each `part_<id>.step.py` with an
+  `assembly_pose` is built once more, the decals its build tagged are read,
+  and they are moved by `assembly_pose(shape, None)` for every instance the
+  `--contract` counts give. A Component with paper that cannot be placed
+  (several instances without `--contract`, or a pose that does more than
+  move it) is an error, never a render without its paper. `--view
+  NAME=AZ,EL` writes `NAME.png`, so the cover is `snap/iso.png` at the
+  assembly Reference Camera. Each image is recorded in the CAD project's
+  `measure/finished-renders.json` (`render-review-finished-v1`): sha256,
+  source, camera, size and the Print Pieces drawn. Without Print Pieces
+  the images are the plain render's bytes, and without `--finished`
+  nothing changes.
+- **The Proof.** For a contract with a `print` section the Proof renders
+  `snap/iso.png` and `snap/signature.png` with `--finished`, so the owner
+  approves the finished look at Stage 4.
+- **The seal.** `seal_proof.py` refuses a contract with Print Pieces
+  whose `snap/iso.png` or `snap/signature.png` is not recorded finished
+  with its current bytes, or whose `snap/iso.png` draws any of the
+  contract's Print Pieces nowhere (`seed.finished_render_problems`). The
+  record is under `measure/`, which the seed leaves out, so a seeded run's
+  files are unchanged. A contract without a `print` section is never read.
+- **Reviews stay plastic.** The sealed contract images stay plastic
+  renders of the Proof: they are geometry evidence. A seed deviation's
+  Component Review used to draw the paper on the changed Component
+  (`DISPLAY_POSE_ENTRY`, ADR 0091 decision 8) beside a plastic approved
+  side. With an approved side, a sealed contract image or the ADR 0102
+  approved-STEP render, the changed Component is now drawn without paper
+  too. A review against Reference Images keeps the paper as before. The
+  assembly look was plastic on both sides and is unchanged.
+
+Factory's own thumbnail and 3D viewer come from the shipped STEP and stay
+plastic: paper is no solid, and a paper solid would be weighed and billed.
+No gate is weakened, and no existing render's bytes change.
