@@ -26,6 +26,8 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from workshop.artifacts.core import MAX_CAD_FILE_BYTES
+
 
 __all__ = [
     "StepPartColor",
@@ -37,7 +39,9 @@ __all__ = [
 ]
 
 
-_MAX_STEP_BYTES = 64 * 1024 * 1024
+# The largest sealed CAD file (workshop.artifacts.core.MAX_CAD_FILE_BYTES);
+# a STEP above it is refused, never read as one without colours.
+_MAX_STEP_BYTES = MAX_CAD_FILE_BYTES
 _INSTANCE = re.compile(r"^#(\d+)\s*=\s*(.*)$", re.DOTALL)
 _SIMPLE_ENTITY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$", re.DOTALL)
 _REFERENCE = re.compile(r"^#(\d+)$")
@@ -207,10 +211,19 @@ def _strip_comments(text: str) -> str:
     return "".join(pieces)
 
 
+def _check_size(content: bytes) -> None:
+    if len(content) > _MAX_STEP_BYTES:
+        raise ValueError(
+            "STEP is %d bytes, above the %d-byte limit for reading its colours"
+            % (len(content), _MAX_STEP_BYTES)
+        )
+
+
 def _decoded(content: bytes) -> str:
     if not isinstance(content, bytes):
         raise TypeError("STEP content must be bytes")
-    if not content or len(content) > _MAX_STEP_BYTES:
+    _check_size(content)
+    if not content:
         return ""
     # STEP part 21 is 7-bit ASCII with escapes; decode leniently so an exotic
     # header cannot hide the colours in the data section.
@@ -510,11 +523,13 @@ def read_step_part_colors(content: bytes) -> Dict[str, StepPartColor]:
     The mapping is keyed by the STEP ``PRODUCT`` name, which ``cadgen`` writes
     from the occurrence label Make already uses to name that part's mesh.  A
     part with no colour, an unreadable style chain, or two conflicting colours
-    is absent from the result.
+    is absent from the result. ValueError for a STEP above the sealed CAD
+    file limit: its colours are never silently skipped.
     """
 
     if not isinstance(content, bytes):
         raise TypeError("STEP content must be bytes")
+    _check_size(content)
     if b"COLOUR_RGB" not in content:
         # An unstyled STEP is the common case; it is not worth parsing.
         return {}

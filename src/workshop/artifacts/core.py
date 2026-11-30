@@ -106,6 +106,14 @@ MAX_ENTRIES = 4096
 MAX_PACK_BYTES = 96 * 1024 * 1024
 MAX_FILE_BYTES = 95 * 1024 * 1024
 MAX_EXPANDED_BYTES = 512 * 1024 * 1024
+# A sealed CAD tree (Make's product tree, an Approved Proof's seed) may hold
+# one whole-kit STEP far above a Pack member: Kyoto kit's one Component's
+# approved STEP is 201,700,517 bytes (2026-11-30). These bound such a tree;
+# workshop.wish.seed's seed limits are these same numbers. A Pack and the
+# Factory handoff keep MAX_FILE_BYTES and MAX_PACK_BYTES, which
+# build_artifact_manifest applies unless a caller names the CAD limits.
+MAX_CAD_FILE_BYTES = 512 * 1024 * 1024
+MAX_CAD_TOTAL_BYTES = 1024 * 1024 * 1024
 SECRET_PATTERNS = {
     "private-key": re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     "github-token": re.compile(rb"gh[pousr]_[A-Za-z0-9]{20,}"),
@@ -547,7 +555,7 @@ class ArtifactEntry:
             not isinstance(self.bytes, int)
             or isinstance(self.bytes, bool)
             or self.bytes < 0
-            or self.bytes > MAX_FILE_BYTES
+            or self.bytes > MAX_CAD_FILE_BYTES
         ):
             raise ArtifactError("artifact entry byte count is invalid")
         require_sha256(self.sha256, "artifact entry sha256")
@@ -587,7 +595,7 @@ class ArtifactManifest:
             type(self.total_bytes) is not int
             or self.total_bytes < 0
             or self.total_bytes != total
-            or total > MAX_EXPANDED_BYTES
+            or total > MAX_CAD_TOTAL_BYTES
         ):
             raise ArtifactError("artifact manifest total_bytes is inconsistent")
         expected = hashlib.sha256(

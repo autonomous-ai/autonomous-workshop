@@ -18,11 +18,11 @@ from workshop._validation import copy_json_mapping, require_exact_version, requi
 from workshop.artifacts import (
     ArtifactManifest,
     artifact_manifest_from_mapping,
-    build_artifact_manifest,
 )
+from workshop.artifacts.core import MAX_CAD_FILE_BYTES
 from workshop.errors import ArtifactError, ContractError
 from workshop.invent.native import NativeInvented
-from workshop.make.contracts import Made
+from workshop.make.contracts import Made, made_manifest
 from workshop.match.native import NativeMatchAssignment
 
 
@@ -30,7 +30,7 @@ NATIVE_MADE_KIND = "autonomous-workshop.made"
 MAKE_GROUP_KIND = "autonomous-workshop.make-group"
 PARTS_DIRECTORY = "parts"
 GROUPS_DIRECTORY = "groups"
-MAX_PART_BYTES = 95 * 1024 * 1024
+MAX_PART_BYTES = MAX_CAD_FILE_BYTES
 
 
 def part_path(key: str) -> str:
@@ -381,9 +381,7 @@ class NativeMade:
         product_root = root.joinpath(*relative.parts)
         if product_root.is_symlink() or not product_root.is_dir():
             raise ArtifactError("native Made product tree is unavailable")
-        current = build_artifact_manifest(
-            product_root, created_at=self.product_manifest.created_at
-        )
+        current = made_manifest(product_root, created_at=self.product_manifest.created_at)
         if current.to_dict() != self.product_manifest.to_dict():
             raise ArtifactError("native Made product tree differs from its manifest")
         page, page_bytes = _strict_json_object(

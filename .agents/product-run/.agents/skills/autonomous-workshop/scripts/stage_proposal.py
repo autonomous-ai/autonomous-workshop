@@ -94,6 +94,12 @@ MAX_RELEASE_PDF_VALIDATOR_OUTPUT_BYTES = 4 * 1024
 RELEASE_PDF_VALIDATION_TIMEOUT_SECONDS = 15
 MAX_FILE_BYTES = 95 * 1024 * 1024
 MAX_TREE_BYTES = 512 * 1024 * 1024
+# The Make product tree is a sealed CAD tree: a one-Component kit's
+# whole-kit STEP is far above MAX_FILE_BYTES (Kyoto kit, 2026-11-30). These
+# are workshop.artifacts.core's MAX_CAD_FILE_BYTES and MAX_CAD_TOTAL_BYTES,
+# which the host applies to the same tree; a test keeps them equal.
+MAX_CAD_FILE_BYTES = 512 * 1024 * 1024
+MAX_CAD_TOTAL_BYTES = 1024 * 1024 * 1024
 MAX_TREE_ENTRIES = 4096
 MAX_INVENTORS = 256
 MAX_AGENT_NEED_CHARS = 1_024
@@ -698,11 +704,13 @@ def _validate_pdf_manual(content: bytes) -> None:
     raise ProposalError("Release MANUAL.pdf %s" % error)
 
 
-def _hash_regular(root: Path, relative_value: str, label: str) -> tuple[str, int, bool]:
+def _hash_regular(
+    root: Path, relative_value: str, label: str, maximum: int = MAX_FILE_BYTES
+) -> tuple[str, int, bool]:
     relative = _safe_relative(relative_value, label + " path")
     descriptor, opened = _open_regular(root, relative)
     try:
-        if opened.st_size > MAX_FILE_BYTES:
+        if opened.st_size > maximum:
             raise ProposalError("%s exceeds the native file limit" % label)
         digest = hashlib.sha256()
         length = 0
@@ -933,7 +941,13 @@ def _prune_derived_cad_caches(project_root: Path, label: str) -> None:
                 )
 
 
-def _tree_manifest(run_root: Path, tree_relative_value: str, label: str) -> dict[str, Any]:
+def _tree_manifest(
+    run_root: Path, tree_relative_value: str, label: str, *, cad: bool = False
+) -> dict[str, Any]:
+    """The manifest of a tree; ``cad`` applies the sealed CAD tree limits."""
+    file_limit, total_limit = (
+        (MAX_CAD_FILE_BYTES, MAX_CAD_TOTAL_BYTES) if cad else (MAX_FILE_BYTES, MAX_TREE_BYTES)
+    )
     tree_relative, tree_root = _existing_directory(
         run_root, tree_relative_value, label
     )
@@ -966,7 +980,7 @@ def _tree_manifest(run_root: Path, tree_relative_value: str, label: str) -> dict
                 raise ProposalError("%s contains a path excluded by manifest policy" % label)
             run_relative = (tree_relative / relative).as_posix()
             digest, byte_count, executable = _hash_regular(
-                run_root, run_relative, label + " entry"
+                run_root, run_relative, label + " entry", file_limit
             )
             entries.append(
                 {
@@ -993,7 +1007,7 @@ def _tree_manifest(run_root: Path, tree_relative_value: str, label: str) -> dict
             "%s has missing file-derived directories: %s" % (label, missing)
         )
     total = sum(item["bytes"] for item in entries)
-    if total > MAX_TREE_BYTES:
+    if total > total_limit:
         raise ProposalError("%s exceeds the native expanded-size limit" % label)
     return {
         "schema_version": 1,
@@ -1506,7 +1520,10 @@ def _validate_invented(value: Any, assignment: Mapping[str, Any]) -> dict[str, A
     return dict(invented)
 
 
-def _validate_manifest(value: Any, label: str) -> dict[str, Any]:
+def _validate_manifest(value: Any, label: str, *, cad: bool = False) -> dict[str, Any]:
+    file_limit, total_limit = (
+        (MAX_CAD_FILE_BYTES, MAX_CAD_TOTAL_BYTES) if cad else (MAX_FILE_BYTES, MAX_TREE_BYTES)
+    )
     manifest = _fields(
         value,
         {"schema_version", "artifact_sha256", "total_bytes", "created_at", "entries"},
@@ -1527,7 +1544,7 @@ def _validate_manifest(value: Any, label: str) -> dict[str, Any]:
         relative = _safe_relative(entry["path"], label + " entry path")
         if _path_has_artifact_debris(relative):
             raise ProposalError("%s contains editor, backup, or patch debris" % label)
-        if type(entry["bytes"]) is not int or not 0 <= entry["bytes"] <= MAX_FILE_BYTES:
+        if type(entry["bytes"]) is not int or not 0 <= entry["bytes"] <= file_limit:
             raise ProposalError("%s entry byte count is invalid" % label)
         _sha256(entry["sha256"], label + " entry sha256")
         if type(entry["executable"]) is not bool:
@@ -1537,7 +1554,7 @@ def _validate_manifest(value: Any, label: str) -> dict[str, Any]:
     if paths != sorted(paths) or len(paths) != len(set(paths)):
         raise ProposalError("%s entries must be unique and sorted" % label)
     total = sum(item["bytes"] for item in normalized)
-    if manifest["total_bytes"] != total or total > MAX_TREE_BYTES:
+    if manifest["total_bytes"] != total or total > total_limit:
         raise ProposalError("%s total_bytes is invalid" % label)
     if manifest["artifact_sha256"] != json_sha256(normalized):
         raise ProposalError("%s artifact_sha256 is invalid" % label)
@@ -1615,7 +1632,7 @@ def _validate_made(value: Any) -> dict[str, Any]:
         raise ProposalError("native Made product_root is not canonical")
     _safe_relative(made["cad_project_path"], "native Made cad_project_path")
     _safe_relative(made["cad_verification_path"], "native Made verification path")
-    _validate_manifest(made["product_manifest"], "native Made product manifest")
+    _validate_manifest(made["product_manifest"], "native Made product manifest", cad=True)
     _mapping(made["product"], "native Made product", nonempty=True)
     if made["schema_version"] == 2:
         paths = {entry["path"] for entry in made["product_manifest"]["entries"]}
@@ -3589,7 +3606,7 @@ def _make_contract(
         # A timeout permits only an explicitly unverified prototype. The
         # structured report rejects any measured failure and binds exact bytes.
         try:
-            _tree_manifest(run_root, product_root_value, "Make product tree")
+            _tree_manifest(run_root, product_root_value, "Make product tree", cad=True)
             _geometry_seal_disclosure(product_root, product_root / verification_relative, product)
             product_document, product_bytes, _ = _read_json(
                 run_root, "%s/product.json" % product_root_value, "Make product.json")
@@ -3608,7 +3625,7 @@ def _make_contract(
             "CAD verification must be a passing final report or a disclosed unverified handoff"
         )
     _prune_empty_directories(product_root, "Make product tree")
-    manifest = _tree_manifest(run_root, product_root_value, "Make product tree")
+    manifest = _tree_manifest(run_root, product_root_value, "Make product tree", cad=True)
     paths = {entry["path"] for entry in manifest["entries"]}
     entries = {entry["path"]: entry for entry in manifest["entries"]}
     missing_root_files = [path for path in required_root_files if path not in paths]

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Mapping
 
+from workshop.artifacts.core import MAX_CAD_FILE_BYTES, MAX_CAD_TOTAL_BYTES
 from workshop.errors import ContractError
 from workshop.wish.bought_list import strip_bought_block
 from workshop.wish.fit_tables import approval_fit_table
@@ -319,8 +320,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # 201,700,517 bytes and its seed 222,558,517 (2026-11-30). The run start
 # (`agent_run`), `workshop wish --seed-source` and `seal_proof.py` all check
 # these same numbers, so a seal a run would refuse fails at the seal.
-MAX_SEED_FILE_BYTES = 512 * 1024 * 1024
-MAX_SEED_TOTAL_BYTES = 1024 * 1024 * 1024
+MAX_SEED_FILE_BYTES = MAX_CAD_FILE_BYTES
+MAX_SEED_TOTAL_BYTES = MAX_CAD_TOTAL_BYTES
 MAX_SEED_FILES = 1024
 
 

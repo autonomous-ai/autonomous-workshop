@@ -26,6 +26,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from workshop._validation import require_sha256
 from workshop.artifacts import ArtifactEntry
+from workshop.artifacts.core import MAX_CAD_FILE_BYTES
 from workshop.errors import ArtifactError, ContractError
 from workshop.make.native import NativeMade
 from workshop.runtime.execution import minimal_tool_environment
@@ -37,7 +38,7 @@ from workshop.make.skills.cad.scripts.geometry_disclosure import (
 
 NATIVE_CAD_GATE_KIND = "autonomous-workshop.native-cad-gate-evidence"
 NATIVE_CAD_VERIFIER_PATH = ".agents/skills/cad/scripts/verify_project"
-MAX_NATIVE_CAD_STEP_COMPARE_BYTES = 256 * 1024 * 1024
+MAX_NATIVE_CAD_STEP_COMPARE_BYTES = MAX_CAD_FILE_BYTES
 NATIVE_MADE_REQUIRED_ROOT_FILES = (
     "product.json",
     "assembled.step",
