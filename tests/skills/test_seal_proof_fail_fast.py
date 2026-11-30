@@ -50,6 +50,8 @@ class SealFailFastTest(unittest.TestCase):
                 mock.patch.object(self.module, "read_contract", side_effect=lambda path: self.design_contract), \
                 mock.patch.object(self.module, "batch_runner",
                                   return_value=lambda *a: SealProofTest._batch_runner(self, *a)), \
+                mock.patch.object(self.module, "render_runner",
+                                  return_value=lambda *a: SealProofTest._render_runner(self, *a)), \
                 mock.patch.object(self.module, "run_spec_tool",
                                   side_effect=lambda proof, tool: SealProofTest._spec_tool(self, proof, tool)), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:

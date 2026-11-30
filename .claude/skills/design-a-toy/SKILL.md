@@ -1432,7 +1432,12 @@ CONTRACT.md --nozzle <NOZZLE>` runs the seal's prechecks and its cheap
 gates only (the dry run, the helper freeze and `verify_project --design
 --preflight-only`) and writes no approval; on a kit it finds a stale spec,
 tree, Sheet or Manual in about half an hour instead of after the print
-gates.
+gates. Both `seal` and `preflight` render the contract images first, so a
+Proof that cannot render refuses before the hours of gates. A render that
+runs out of its allowance (it grows with the kit's Parts) is refused as
+"UNVERIFIED, rerun", with its output in `measure/seal-renders/`. On a busy
+machine, `WORKSHOP_SEAL_RENDER_SECONDS` raises the allowance (ADR 0103,
+2026-11-30).
 
 It writes `proof/APPROVAL.json` and `proof/approved/` (the docstring lists
 what it binds and refuses). Before it seals, it runs the seeded batch's

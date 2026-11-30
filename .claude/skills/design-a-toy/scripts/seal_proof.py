@@ -86,7 +86,12 @@ FILE=AZ,EL`, or its `<stem>.views.json`). Each render goes under the
 contract's own file name. The AI original moves to
 `<contract-dir>/design-refs/`, and the approval records each render as
 `contract_images`. It refuses a reference without a camera, a guide without
-cameras or with transformation steps, and a render that fails. `verify`
+cameras or with transformation steps, and a render that fails. It renders
+them before the batch (2026-11-30), so a Proof that cannot render refuses
+in minutes, and refuses an approval whose sources changed after; `preflight`
+renders them too and replaces nothing. Each render's allowance grows with
+the Components and kit Parts it draws; one that runs out is refused as
+UNVERIFIED with its output kept, never raised. `verify`
 still accepts schema 2 and 3 seals. `inputs` lists what a Proof lacks and which design
 step writes each: the re-seal path for a Proof sealed before ADR 0098,
 which a new `workshop wish|fix --seed-source` refuses.
@@ -124,7 +129,22 @@ VERIFIED_SCHEMAS = (2, 3, 4)
 DESIGN_REFS = "design-refs"
 PROOF_VIEWS = Path(__file__).resolve().parent / "proof_views.py"
 GUIDE_VIEWS_SUFFIX = ".views.json"
-RENDER_TIMEOUT_SECONDS = 1800
+# A render's time allowance grows with what it draws, as the kit tree's
+# deadline does (#394): the Kyoto kit's one 120-Part Component took 2548 s
+# at one thread to render at one camera (2026-11-29), and its seal, 8 h in
+# with every gate passed, crashed at a fixed 1800 s. A render gets at least
+# RENDER_MIN_S, more for each Component and kit Part it draws, times the
+# cameras it draws them at. WORKSHOP_SEAL_RENDER_SECONDS may raise it, never
+# lower it. A render that still runs out is UNVERIFIED and refuses the seal
+# cleanly with its output kept; no image is sealed from it.
+RENDER_MIN_S = 1800.0
+RENDER_COMPONENT_S = 300.0
+RENDER_KIT_PART_S = 60.0
+RENDER_CAP_S = 86400.0
+RENDER_SECONDS_ENV = "WORKSHOP_SEAL_RENDER_SECONDS"
+# Where a render that failed or ran out keeps its whole output; removed when
+# the seal renders again. Under measure/, so never part of the seed.
+RENDER_EVIDENCE = Path("measure/seal-renders")
 APPROVAL = "APPROVAL.json"
 APPROVED_DIR = "approved"
 CHECKLIST = "CONCEPT-CHECKLIST.md"
@@ -497,15 +517,66 @@ def batch_runner():
 
 
 def render_runner():
-    """How the seal renders the Approved Proof's assembly: a real
-    ``render_review`` process (a test passes a fake). It takes
-    ``(argv, cwd)`` and returns ``(exit code, output)``."""
+    """How the seal renders the contract images: a real ``render_review`` or
+    ``proof_views.py`` process in its own process group, one thread (a test
+    passes a fake). It takes ``(argv, cwd, timeout)`` and returns the seeded
+    batch's ``RunResult``; a timeout kills the group and is reported, never
+    raised."""
 
-    def run(argv, cwd):
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=RENDER_TIMEOUT_SECONDS)
-        return done.returncode, (done.stdout or "") + (done.stderr or "")
+    from workshop.make import seeded_batch
 
-    return run
+    return seeded_batch.subprocess_runner
+
+
+def render_seconds(design_contract: dict, geometries, views: int = 1) -> float:
+    """The time one render of ``geometries`` (None: the whole assembly) at
+    ``views`` cameras is allowed: RENDER_MIN_S plus RENDER_COMPONENT_S for
+    each Component and RENDER_KIT_PART_S for each printed kit Part it draws,
+    for each camera, capped at a day; raised, never lowered, by
+    ``WORKSHOP_SEAL_RENDER_SECONDS``."""
+
+    from workshop.make.seeded_batch import kit_printed_parts
+    from workshop.wish.seed import contract_geometry_ids
+
+    drawn = list(geometries) if geometries else list(contract_geometry_ids(design_contract))
+    printed = kit_printed_parts(design_contract)
+    work = (RENDER_MIN_S + RENDER_COMPONENT_S * max(1, len(drawn))
+            + RENDER_KIT_PART_S * sum(int(printed.get(role, 0)) for role in drawn))
+    allowed = min(RENDER_CAP_S, work * max(1, int(views)))
+    try:
+        floor = float(os.environ.get(RENDER_SECONDS_ENV) or 0)
+    except ValueError:
+        floor = 0.0
+    return max(allowed, min(RENDER_CAP_S, floor))
+
+
+def _render(run, argv, proof: Path, name: str, tool: str, made: Path, timeout: float) -> None:
+    """One render of contract image ``name``, or Refusal with its evidence:
+    a timeout is UNVERIFIED (the machine's time, not a defect), a tool that
+    cannot start, exits non-zero or writes no image is a failed render.
+    Either keeps the whole output under RENDER_EVIDENCE."""
+
+    result = run(argv, proof, timeout)
+    if not result.timed_out and result.start_error is None and result.returncode == 0 and made.is_file():
+        return
+    evidence = proof / RENDER_EVIDENCE / ("%s.log" % Path(name).stem)
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_text("$ %s\n# cwd %s, allowance %g s, ran %.1f s, exit %s%s\n%s"
+                        % (" ".join(argv), proof, timeout, result.duration_s, result.returncode,
+                           ", timed out" if result.timed_out else "", result.output or ""), encoding="utf-8")
+    tail = " ".join(str(result.output or "").split())[-400:]
+    shown = evidence.relative_to(proof).as_posix()
+    if result.timed_out:
+        raise Refusal("%s did not finish rendering %s from the Proof in its %g s allowance (ran %.0f s): "
+                      "UNVERIFIED, rerun. No image was sealed and no gate failed; the allowance grows with "
+                      "the Components and kit Parts drawn, and %s=SECONDS raises it on a busy machine. "
+                      "Whole output: %s. Last output: %s"
+                      % (tool, name, timeout, result.duration_s, RENDER_SECONDS_ENV, shown, tail))
+    if result.start_error is not None:
+        raise Refusal("%s could not start to render %s from the Proof: %s; whole output: %s"
+                      % (tool, name, result.start_error, shown))
+    raise Refusal("%s could not render %s from the Proof (exit %s): %s; whole output: %s"
+                  % (tool, name, result.returncode, tail, shown))
 
 
 POSED_ENTRY = '''"""Generated by seal_proof.py (ADR 0103): one Component of the approved
@@ -611,6 +682,7 @@ def render_contract_images(proof: Path, design_contract: dict, images: Path, giv
     cameras, a guide of transformation steps, or a render that fails."""
 
     run = render_runner()
+    shutil.rmtree(proof / RENDER_EVIDENCE, ignore_errors=True)
     records = []
     for reference in design_contract.get("references") or ():
         name, shows, camera = reference.get("file"), reference.get("shows") or "", reference.get("camera")
@@ -630,12 +702,11 @@ def render_contract_images(proof: Path, design_contract: dict, images: Path, giv
             raise Refusal("reference %s shows %r, which no Proof entry renders" % (name, shows))
         out = holder / ("render-%s" % Path(name).stem)
         out.mkdir()
-        code, output = run([sys.executable, str(CAD_SCRIPTS / "render_review"), str(entry),
-                            "--view=%g,%g" % (az, el), "-o", str(out)], proof)
         made = out / ("az%g_el%g.png" % (az, el))
-        if code != 0 or not made.is_file():
-            raise Refusal("render_review could not render %s from the Proof (exit %s): %s"
-                          % (name, code, " ".join(str(output).split())[-400:]))
+        drawn = [shows.split(":", 1)[1]] if shows.startswith("geometry:") else None
+        _render(run, [sys.executable, str(CAD_SCRIPTS / "render_review"), str(entry),
+                      "--view=%g,%g" % (az, el), "-o", str(out)], proof, name, "render_review", made,
+                render_seconds(design_contract, drawn))
         _save_as(made, holder / name)
         records.append({"file": name, "kind": "reference", "shows": shows, "camera": [az, el],
                         "sha256": sha256(holder / name)})
@@ -648,12 +719,11 @@ def render_contract_images(proof: Path, design_contract: dict, images: Path, giv
         geometries = guide.get("geometries") or []
         entry = (proof / ("part_%s.step.py" % geometries[0])) if len(geometries) == 1 else assembly_entry(proof)
         made = holder / ("guide-render-%s.png" % Path(name).stem)
-        code, output = run([sys.executable, str(PROOF_VIEWS), "guide", str(entry),
-                            *("--view=%g,%g" % (az, el) for az, el in views), "-o", str(made),
-                            "--title", "Approved Proof: %s" % (guide.get("shows") or name)], proof)
-        if code != 0 or not made.is_file():
-            raise Refusal("proof_views.py guide could not render %s from the Proof (exit %s): %s"
-                          % (name, code, " ".join(str(output).split())[-400:]))
+        _render(run, [sys.executable, str(PROOF_VIEWS), "guide", str(entry),
+                      *("--view=%g,%g" % (az, el) for az, el in views), "-o", str(made),
+                      "--title", "Approved Proof: %s" % (guide.get("shows") or name)], proof, name,
+                "proof_views.py guide", made,
+                render_seconds(design_contract, geometries[:1] if len(geometries) == 1 else None, len(views)))
         _save_as(made, holder / name)
         records.append({"file": name, "kind": "guide", "shows": guide.get("shows") or "", "views": views,
                         "sha256": sha256(holder / name)})
@@ -805,6 +875,15 @@ def preflight(args) -> dict:
     they were, and its batch record is ``PREFLIGHT_RECORD``."""
 
     proof, contract, _verdict, design_contract, _check_inputs, record = prechecks(args, checklist=None)
+    # The seal renders the contract images before its batch; so does the
+    # preflight, into a holder it then removes: it replaces no image.
+    holder = Path(tempfile.mkdtemp(prefix=".seal-proof-images-", dir=proof.parent))
+    try:
+        render_contract_images(proof, design_contract,
+                               Path(args.images).resolve() if getattr(args, "images", None) else contract.parent,
+                               parse_guide_views(getattr(args, "guide_view", None)), holder)
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
     held = set_aside(proof / APPROVED_DIR)
     try:
         batch = dry_run_batch(proof, contract, design_contract, args.nozzle, preflight=True)
@@ -861,6 +940,33 @@ def restore(held, directory: Path) -> None:
 
 def _seal_after_set_aside(args, proof, contract, checklist, verdict, design_contract, check_inputs,
                           record) -> dict:
+    images = Path(args.images).resolve() if getattr(args, "images", None) else contract.parent
+    holder = Path(tempfile.mkdtemp(prefix=".seal-proof-images-", dir=proof.parent))
+    try:
+        # Fail fast (2026-11-30): the contract images first, before the
+        # batch's hours of tree checks, print gates and final verification,
+        # so a Proof that cannot render refuses in minutes. A render is a
+        # pure function of the Proof's sources, which must then still be the
+        # bytes it drew when the approval is written.
+        drawn = render_sources(proof)
+        contract_images = render_contract_images(proof, design_contract, images,
+                                                 parse_guide_views(getattr(args, "guide_view", None)), holder)
+        return _seal_after_renders(args, proof, contract, checklist, verdict, design_contract, check_inputs,
+                                   record, images, holder, contract_images, drawn)
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+
+
+def render_sources(proof: Path) -> dict:
+    """What a contract image render reads from the Proof: every seed file
+    of its code (``*.py``) and of its Print Sheets (``print/``), by sha256."""
+
+    return {path: digest for path, digest in manifest(proof).items()
+            if path.endswith(".py") or path.startswith("print/")}
+
+
+def _seal_after_renders(args, proof, contract, checklist, verdict, design_contract, check_inputs, record,
+                        images, holder, contract_images, drawn) -> dict:
     batch = dry_run_batch(proof, contract, design_contract, args.nozzle)
     # The batch ran (or reused) the print gates; their summary must cover
     # every Component at this nozzle over the current sources.
@@ -886,15 +992,13 @@ def _seal_after_set_aside(args, proof, contract, checklist, verdict, design_cont
         shutil.copyfile(built, target)
         components[role] = {**component, "approved_step": "%s/%s" % (APPROVED_DIR, built.name),
                             "parts": part_measures(target)}
-    images = Path(args.images).resolve() if getattr(args, "images", None) else contract.parent
-    holder = Path(tempfile.mkdtemp(prefix=".seal-proof-images-", dir=proof.parent))
-    try:
-        contract_images = render_contract_images(proof, design_contract, images,
-                                                 parse_guide_views(getattr(args, "guide_view", None)), holder)
-        return _write_approval(args, proof, contract, copied, verdict, record, components, batch, check_inputs,
-                               contract_images, images, holder)
-    finally:
-        shutil.rmtree(holder, ignore_errors=True)
+    moved = sorted(path for path in set(drawn) | set(render_sources(proof))
+                   if drawn.get(path) != render_sources(proof).get(path))
+    if moved:
+        raise Refusal("the Proof's sources changed while it was sealed (%s); the contract images were rendered "
+                      "from the earlier bytes; seal again" % ", ".join(moved[:8]))
+    return _write_approval(args, proof, contract, copied, verdict, record, components, batch, check_inputs,
+                           contract_images, images, holder)
 
 
 def parse_guide_views(values) -> dict:
@@ -1093,6 +1197,8 @@ def _main(argv=None) -> int:
     p = sub.add_parser("preflight", help="the seal's checks up to the print gates; writes no approval")
     p.add_argument("proof")
     p.add_argument("--contract", required=True)
+    p.add_argument("--images", help="where the contract's images are (default: the contract's directory)")
+    p.add_argument("--guide-view", action="append", metavar="FILE=AZ,EL")
     p.add_argument("--nozzle", type=float, required=True)
     p.add_argument("--open-lines-approved", action="store_true")
     p.add_argument("--kit-manual", metavar="PDF")
