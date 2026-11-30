@@ -273,7 +273,7 @@ def _piece(piece: str, ways: tuple) -> tuple:
 # the tag's name so it survives a round's kept B-rep: `print-decal:<piece>:
 # <mode>:<s0,s1,t0,t1>:<origin>:<u>:<v>`, the art from s0..s1 across and
 # t0..t1 up drawn on the parallelogram origin + a*u + b*v (`quad`, `oval`,
-# or `card`, seen from both sides), or `print-decal:<piece>:sphere:<gores>:
+# or `card`; every one is drawn from both sides, a `card`'s art unmirrored), or `print-decal:<piece>:sphere:<gores>:
 # <centre>:<pole>:<x>` for a gore strip round a ball (pole's length is the
 # radius; x points at the first gore's west edge).
 DECAL_KIND = "print-decal"

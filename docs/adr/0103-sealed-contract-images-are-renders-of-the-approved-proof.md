@@ -230,3 +230,10 @@ paper. Amsterdam, Miami and Kyoto have no `print` section.
 Factory's own thumbnail and 3D viewer come from the shipped STEP and stay
 plastic: paper is no solid, and a paper solid would be weighed and billed.
 No gate is weakened, and no existing render's bytes change.
+
+A decal is drawn from both sides and only the depth test hides it
+(2026-11-30, follow-up). Window glass lies on a wall's inner face and is
+seen from outside through the window, facing away from the viewer; the
+first finished renders culled it, so New York's cover showed only the one
+bay front's glass. A decal behind solid geometry stays hidden. A render
+whose decals all face the viewer keeps its bytes.
