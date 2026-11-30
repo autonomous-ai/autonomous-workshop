@@ -80,11 +80,12 @@ class PackPlanTest(unittest.TestCase):
         # occurrence, and its recorded make-round evidence in a single Pack.
         # The ad-astra antisol set deflated to 65.7 MB and was refused by the
         # former 50 MiB ceiling, so the ceiling has to clear a real product,
-        # not a tidy one.  It must also clear the largest single member the
-        # same module admits, or a legal file could never travel.
+        # not a tidy one.  A single member may be larger than the ceiling
+        # (Factory's 256 MiB expanded entry, 2026-11-30): STEP text deflates
+        # about sixfold, so Kyoto's 106 MB print STEP travels in 18 MB.
         self.assertEqual(MAX_PACK_BYTES, 96 * 1024 * 1024)
         self.assertGreater(MAX_PACK_BYTES, 65_733_164)
-        self.assertGreater(MAX_PACK_BYTES, MAX_FILE_BYTES)
+        self.assertLess(MAX_FILE_BYTES, MAX_EXPANDED_BYTES)
         self.assertLess(MAX_PACK_BYTES, MAX_EXPANDED_BYTES)
 
     def test_limit_above_canonical_ceiling_is_rejected_before_write(self):

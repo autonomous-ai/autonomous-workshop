@@ -445,7 +445,9 @@ _KIT_LAYOUT_FIELDS = _PRINTED_PRIMARY_FIELDS | {"layout_path", "layout_sha256"}
 # scene as the root primary the viewer shows and its print layout under
 # ``parts/``, the one set Factory's slicer prices (internal/slicer/tree.go).
 _KIT_SCENE_FIELDS = _KIT_LAYOUT_FIELDS | {"printed_scene_path", "printed_scene_sha256", "pieces"}
-_KIT_LAYOUT_EXTRAS = frozenset({"spares", "shared_prints"})
+# 2026-11-30: which write of each kit STEP the layout kept (with or without
+# pcurves), checked against the sealed bytes at Make acceptance.
+_KIT_LAYOUT_EXTRAS = frozenset({"spares", "shared_prints", "step_writes"})
 #: Where a kit's print layout crosses beside its printed-only scene. Factory
 #: ranks any file stemmed ``assembled`` or ``asm`` as the primary wherever it
 #: sits (services/import_extract.go), so the layout is never named so.
@@ -465,7 +467,8 @@ def _printed_primary(context: Any, manifest: ArtifactManifest) -> Optional[Mappi
         raise ContractError("the Make record's printed-only primary is malformed")
     # A kit's accepted layout check may also say it ships no spares (ADR 0104
     # amendment 2026-11-26) and list its shared print codes (ADR 0092
-    # amendment 2026-11-26); neither changes what crosses to Factory.
+    # amendment 2026-11-26), and which write of each kit STEP it kept
+    # (2026-11-30); none changes what crosses to Factory.
     optional = set(record) & _KIT_LAYOUT_EXTRAS if "layout_path" in record else set()
     if set(record) - optional not in (
         _PRINTED_PRIMARY_FIELDS, _KIT_LAYOUT_FIELDS, _KIT_SCENE_FIELDS
@@ -476,7 +479,12 @@ def _printed_primary(context: Any, manifest: ArtifactManifest) -> Optional[Mappi
                     and all(isinstance(part, str) for part in parts)
                     for code, parts in record["shared_prints"].items())
         )
-    ):
+    ) or ("step_writes" in optional and not (
+        isinstance(record["step_writes"], Mapping)
+        and all(isinstance(path, str) and isinstance(write, Mapping)
+                and write.get("write") in ("no-pcurves", "pcurves")
+                for path, write in record["step_writes"].items())
+    )):
         raise ContractError("the Make record's printed-only primary is malformed")
     if "printed_scene_path" in record:
         scene_path = record.get("printed_scene_path")

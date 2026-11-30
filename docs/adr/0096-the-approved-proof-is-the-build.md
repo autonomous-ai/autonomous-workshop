@@ -761,6 +761,7 @@ silently skipped anything over 64 MiB.
     sealed and when it is read back.
 - **Unchanged.** An agent's own artifacts keep the agent-artifact limit.
   Other trees keep the finalizer's file limit. A Pack and the Factory
-  handoff keep 95 MiB per file and 96 MiB per Pack.
+  handoff keep 95 MiB per file and 96 MiB per Pack (raised to 256 MiB per
+  file on the same day: ADR 0104's amendment on kit STEPs without pcurves).
 - **Colours fail loudly.** `read_step_part_colors` refuses a STEP above
   the file limit with a ValueError. It no longer returns no colours.

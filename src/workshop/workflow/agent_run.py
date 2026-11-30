@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from workshop.artifacts import MAX_FILE_BYTES, assert_packable_content
+from workshop.artifacts import assert_packable_content
 from workshop.artifacts.core import MAX_CAD_FILE_BYTES
 from workshop.contributors.extensions import (
     fingerprint_extension_skill,
@@ -152,11 +152,13 @@ SEED_DIRECTORY = "seed"
 SEED_APPROVAL_PATH = SEED_DIRECTORY + "/APPROVAL.json"
 # The seed's limits (MAX_SEED_FILE_BYTES, MAX_SEED_TOTAL_BYTES,
 # MAX_SEED_FILES) are workshop.wish.seed's, which the seal checks too.
-MAX_AGENT_ARTIFACT_BYTES = MAX_FILE_BYTES
+# An agent's own artifact is read whole into the host; it keeps the 95 MiB the
+# Pack member limit was before that became Factory's 256 MiB (2026-11-30).
+MAX_AGENT_ARTIFACT_BYTES = 95 * 1024 * 1024
 # A four-round physical-product run may retain several immutable CAD, mesh,
 # slicer, and Playtest revisions. Keep a cumulative host budget while allowing
-# those bounded revisions to coexist; individual artifacts share the 95 MiB
-# product-package limit and each gate remains capped at 512 sealed files.
+# those bounded revisions to coexist; individual artifacts keep the 95 MiB
+# limit above and each gate remains capped at 512 sealed files.
 MAX_AGENT_REFERENCED_BYTES = 128 * 1024 * 1024
 MAX_AGENT_ARTIFACTS_PER_OUTCOME = 16
 MAX_HOST_SEALED_ARTIFACTS_PER_GATE = 512

@@ -1,5 +1,20 @@
 # Shared skill provenance
 
+## Workshop-local: a kit's STEPs drop pcurves when they read back the same (2026-11-30, ADR 0104 amendment)
+
+- `cad` cadgen `step_export`: `write_xcaf_doc_step_file` and
+  `export_build123d_step_file` take `pcurves=None|True|False`. None is
+  upstream's rule (`626d798`: drop them only when every face is planar),
+  so every caller that does not ask writes the same bytes as before.
+- `make-round` `kit_print.py` writes `measure/kit/print.step` and
+  `scene.step` with and without pcurves and keeps the one without only when
+  the new `step_pcurves.py` reads it back with the same bodies (host
+  printed-scene tolerance) and every face boundary within 1 µm of its
+  edge; `print.json` records which under `step_writes`. `bought_model.py`'s
+  printed-only writer passes `pcurves` through. On a sphere bounded by a
+  B-spline edge a reader's rebuilt pcurve can sit 0.13 mm off (beaver
+  Proof), so no other STEP drops them.
+
 ## Workshop-local: a decal on a wall's inner face draws through its window (2026-11-30, ADR 0103 amendment B)
 
 - `cad/scripts/render_review`: `_paint_decals` no longer culls a `quad` or

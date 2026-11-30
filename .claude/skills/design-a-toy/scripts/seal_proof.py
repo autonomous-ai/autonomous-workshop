@@ -946,6 +946,22 @@ def seal(args) -> dict:
     return document
 
 
+def kit_step_writes(proof: Path) -> list:
+    """One line per kit STEP the sealed print layout records: written with
+    or without pcurves (2026-11-30), and why a fallback kept them."""
+
+    try:
+        writes = json.loads((proof / "measure/kit/print.json").read_text(encoding="utf-8")).get("step_writes")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(writes, dict):
+        return []
+    return ["%s written %s (largest boundary gap %s mm)%s"
+            % (path, "without pcurves" if record.get("write") == "no-pcurves" else "with pcurves",
+               record.get("max_boundary_mm"), ": " + record["refused"] if record.get("refused") else "")
+            for path, record in sorted(writes.items()) if isinstance(record, dict)]
+
+
 def set_aside(directory: Path):
     """Move ``directory`` into a fresh hidden directory beside the Proof,
     outside it but on its filesystem, so the move is a rename and a seal
@@ -1257,6 +1273,8 @@ def _main(argv=None) -> int:
             document = seal(args)
             print("seal_proof: sealed %d Component(s), manifest %s" % (len(document["components"]),
                                                                        document["manifest_sha256"][:12]))
+            for line in kit_step_writes(Path(args.proof).resolve()):
+                print("seal_proof: %s" % line)
             return 0
         problems = verify(args)
     except Refusal as exc:
