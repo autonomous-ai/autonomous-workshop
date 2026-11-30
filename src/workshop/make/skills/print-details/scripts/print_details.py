@@ -1249,7 +1249,10 @@ class Details:
         self._spacing(name, spots, extent, raised=False)
         self._check_overhang(name, tools, host, cut=True)
         result = self._one_solid(host.cut(*tools), name)
-        _tag(name, tools, tag)
+        # A recess's tag is the material its cut removed, the host's own volume
+        # under the surface: the cutter's _LIFT start above the face is no recess,
+        # so a Part that only covers the mouth does not read as filling it.
+        _tag(name, [host & tool for tool in tools] if name == "print-recess" else tools, tag)
         return result
 
     def _flank_betas(self, frames):

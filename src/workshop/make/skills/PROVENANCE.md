@@ -1,5 +1,23 @@
 # Shared skill provenance
 
+## Workshop-local: a print recess's tag is the volume its cut removed (2026-11-30)
+
+- `print-details` `_place_cuts` tags a `print-recess` with the host's own volume
+  under the surface that its cutter removed (`host & tool`), no longer the
+  whole cutter. The cutter still starts `_LIFT` (0.3 mm) above the face so the
+  cut is clean, but that start is no recess. `check_print_pieces` is unchanged
+  and keeps `OPEN_LIMIT` at 1%: a Part inside the recess under the surface
+  still fails, now against the recess's own volume, so a smaller intrusion
+  fails than before. A Part that only covers the mouth from the surface up
+  (a kit's liner behind a facade's glass, a shop frame in front of it) no
+  longer reads as filling it. `print-slot` and every other cut keep their
+  tags. Only new runs and re-installed project copies get the new bytes.
+- Verified: `tests/make/test_print_piece_features.py` (two new cases: a 1.2%
+  plug under the surface fails, a lid over the mouth passes; both failed on the
+  old bytes), `tools/verify_skill_locks.py`, and `check_print_pieces` on every
+  Amsterdam, Miami and Kyoto kit component, identical verdicts old and new
+  (none hosts a Print Piece).
+
 ## Resync to upstream `69d083d`: the owner's printed-part fit rule, likeness-free lessons, ring-on-hook and likeness-review wiki (2026-11-13)
 
 - Canonical snapshot: `autonomous-ai/autonomous-product-to-cad` at
