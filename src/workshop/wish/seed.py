@@ -186,6 +186,65 @@ def presentation_render_problems(directory: Path) -> tuple:
     return tuple(problems)
 
 
+# ADR 0103 amendment (2026-11-30): a kit with Print Pieces ships a cover of
+# the kit as the buyer finishes it. ``render_review --finished`` records each
+# image it writes here, in the Proof; the seal reads it back.
+FINISHED_RECORD = "measure/finished-renders.json"
+FINISHED_RECORD_KIND = "render-review-finished-v1"
+
+
+def contract_print_pieces(design_contract: Mapping[str, Any]) -> tuple:
+    """The Print Piece ids of the contract's ``print`` section, or ()."""
+
+    section = design_contract.get("print") if isinstance(design_contract, Mapping) else None
+    pieces = section.get("pieces") if isinstance(section, Mapping) else None
+    return tuple(sorted({piece["id"] for piece in pieces or ()
+                         if isinstance(piece, Mapping) and isinstance(piece.get("id"), str)}))
+
+
+def finished_render_problems(directory: Path, design_contract: Mapping[str, Any]) -> tuple:
+    """Why the Proof's presentation renders are not the finished kit; empty
+    for a contract without Print Pieces, which this never reads. Each of
+    snap/iso.png and snap/signature.png must be recorded by ``render_review
+    --finished`` with its current bytes, and snap/iso.png must draw every
+    Print Piece of the contract. A missing render is left to the check
+    inputs."""
+
+    pieces = contract_print_pieces(design_contract)
+    if not pieces:
+        return ()
+    directory = Path(directory)
+    how = ("render it with render_review <assembly entry> --finished --contract CONTRACT "
+           "--view NAME=AZ,EL -o <proof>/snap")
+    try:
+        record = json.loads((directory / FINISHED_RECORD).read_text(encoding="utf-8"))
+        images = record["images"] if record.get("kind") == FINISHED_RECORD_KIND else None
+        if not isinstance(images, Mapping):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ("the contract has Print Pieces and the Proof has no %s: its covers were not rendered "
+                "finished; %s" % (FINISHED_RECORD, how),)
+    problems = []
+    for name, label, _width, _height in PRESENTATION_RENDERS:
+        path = directory / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        entry = images.get(name)
+        if not isinstance(entry, Mapping) or entry.get("mode") != "finished":
+            problems.append("%s (the %s) was not rendered finished; %s" % (name, label, how))
+        elif entry.get("sha256") != _sha256(path):
+            problems.append("%s (the %s) changed after its finished render; %s" % (name, label, how))
+        elif name == "snap/iso.png":
+            drawn = entry.get("pieces") if isinstance(entry.get("pieces"), list) else []
+            missing = sorted(set(pieces) - set(drawn))
+            if missing:
+                problems.append("%s (the %s) draws %d of the contract's Print Pieces nowhere: %s; render "
+                                "the assembly entry, whose Components carry them"
+                                % (name, label, len(missing), ", ".join(missing[:8])
+                                   + (" ..." if len(missing) > 8 else "")))
+    return tuple(problems)
+
+
 def describe_check_inputs(items) -> str:
     return "; ".join("%s (written by %s)" % (item.path, item.written_by) for item in items)
 
