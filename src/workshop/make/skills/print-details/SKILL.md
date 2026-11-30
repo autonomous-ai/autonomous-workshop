@@ -229,7 +229,11 @@ contract entry, and tags a `print-decal`: where the piece's art shows on
 the part. `render_review` draws every decal of a part entry with its art
 from `print/art/`, so the round's views, sheet and Display Pose
 comparisons show the part as the buyer sees it after applying the paper.
-An assembly render shows none. `check_print_pieces.py <part>` builds the part and fails a
+An assembly render shows none, unless it is rendered `--finished`: then
+every Component's decals are placed by its `assembly_pose`, and each image
+is recorded in `measure/finished-renders.json` (the Proof's covers, ADR 0103
+amendment B). A seed deviation's Component Review against the Approved
+Proof draws no decal on either side. `check_print_pieces.py <part>` builds the part and fails a
 hosted piece with no feature, a recess or slot filled again later, a block
 or ball no longer in the part, a feature made from another contract entry,
 and a piece placed on the wrong part. `make_round` runs it on every hosting

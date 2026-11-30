@@ -1,5 +1,22 @@
 # Shared skill provenance
 
+## Workshop-local: a finished-look cover, plastic reviews beside the Approved Proof (2026-11-30)
+
+- `cad` `render_review --finished` renders an assembly entry with every
+  Component's Print Pieces, each `part_<id>.step.py`'s decals moved by its
+  `assembly_pose` for every instance `--contract` counts, and records each
+  image in the project's `measure/finished-renders.json`. A Component whose
+  paper cannot be placed is an error. `--view NAME=AZ,EL` writes `NAME.png`.
+  Without `--finished` nothing changes, and without Print Pieces the
+  finished images are the plain render's bytes (ADR 0103 amendment B).
+- `make-round` `display_pose_entry(..., paper=False)`: a seed deviation's
+  Component Review draws no paper on the changed Component beside the
+  plastic Approved Proof. A review against Reference Images keeps it.
+- `print-details` SKILL.md notes both. No limit or gate is loosened.
+- Verified: `tests/make/test_print_decal_render.py` (five new cases),
+  `tests/make/test_seed_review_against_proof.py`,
+  `tests/make/test_make_round.py` and `tools/verify_skill_locks.py`.
+
 ## Workshop-local: `render_review` places a leaf without deep-copying the tree (2026-11-30)
 
 - **Local patch to upstream `cad`.** `_leaves` placed each assembly leaf

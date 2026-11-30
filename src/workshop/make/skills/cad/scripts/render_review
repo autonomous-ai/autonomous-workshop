@@ -265,6 +265,142 @@ def load_decal_art(source: Path, decals: list) -> list:
     return loaded
 
 
+# --finished (ADR 0103 amendment, 2026-11-30): the kit as the buyer finishes
+# it, its Print Pieces on every Component of an assembly entry. Each decal is
+# tagged in its Component's own frame while gen_step() builds it, so it is
+# moved by that Component's assembly_pose, as a Display Pose entry moves it.
+FINISHED_RECORD = Path("measure") / "finished-renders.json"
+FINISHED_RECORD_KIND = "render-review-finished-v1"
+
+
+def _takes_instance(function) -> bool:
+    import inspect
+
+    try:
+        return "instance" in inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _tag_marks() -> dict:
+    """How many tags each live print-details registry holds now."""
+    marks = {}
+    for module in list(sys.modules.values()):
+        registry = getattr(module, "PRINT_DETAIL_TAGS", None)
+        if isinstance(registry, list):
+            marks[id(registry)] = len(registry)
+    return marks
+
+
+def _tags_since(marks: dict) -> list:
+    """The tags recorded since ``marks``, in every registry, each once."""
+    tags, seen = [], set()
+    for module in list(sys.modules.values()):
+        registry = getattr(module, "PRINT_DETAIL_TAGS", None)
+        if isinstance(registry, list) and id(registry) not in seen:
+            seen.add(id(registry))
+            tags.extend(tag for tag in registry[marks.get(id(registry), 0):] if isinstance(tag, dict))
+    return tags
+
+
+def contract_counts(path: Path) -> dict:
+    """``{geometry id: count}`` of a Design Contract: a JSON file, or a
+    CONTRACT.md whose contract is one JSON line."""
+    import json
+
+    text = Path(path).read_text(encoding="utf-8")
+    candidates = [text] + [line for line in text.splitlines() if line.lstrip().startswith("{")]
+    for candidate in candidates:
+        try:
+            document = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(document, dict) and isinstance(document.get("geometries"), list):
+            return {geometry["id"]: int(geometry.get("count", 1)) for geometry in document["geometries"]
+                    if isinstance(geometry, dict) and isinstance(geometry.get("id"), str)}
+    raise ValueError(f"{path} holds no Design Contract with geometries")
+
+
+def assembly_decals(entry: Path, counts: dict | None) -> list:
+    """Every Print Piece decal of the Components beside the assembly
+    ``entry``, in the assembly's frame: each ``part_<id>.step.py`` that
+    defines ``assembly_pose`` is built, the decals its build tagged are read,
+    and they are moved by ``assembly_pose(shape, None)`` for every instance
+    ``counts`` gives its geometry. ValueError when a Component with decals
+    cannot be placed: a geometry of several instances without ``counts``, or
+    a pose that does more than move the Component. A finished render never
+    drops paper silently."""
+    library = _print_details()
+    if library is None:
+        raise ValueError("--finished needs the print-details library beside this script")
+    from build123d import Location
+
+    decals = []
+    for part in sorted(entry.parent.glob("part_*" + ENTRY_SUFFIX)):
+        if "def assembly_pose" not in part.read_text(encoding="utf-8"):
+            continue
+        geometry = part.name[len("part_"):-len(ENTRY_SUFFIX)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            module = _load_entry(part)
+        builder, place = getattr(module, GEN_FUNC, None), getattr(module, "assembly_pose", None)
+        if builder is None or place is None:
+            continue
+        instanced = _takes_instance(builder) or _takes_instance(place)
+        if instanced and counts is None:
+            raise ValueError(f"{part.name} builds instances; --finished needs --contract to place each")
+        count = (counts or {}).get(geometry, 1)
+        for instance in range(1, count + 1) if instanced else (None,):
+            marks = _tag_marks()
+            with contextlib.redirect_stdout(io.StringIO()):
+                built = builder(instance=instance) if instance and _takes_instance(builder) else builder()
+            found = _decals_from_tags(_tags_since(marks))
+            if not found:
+                continue
+            if not instanced and count > 1:
+                raise ValueError(f"{part.name}'s geometry has {count} instances and neither gen_step nor "
+                                 "assembly_pose takes instance; its paper cannot be placed on each")
+            placed = (place(built, None, instance=instance) if instance and _takes_instance(place)
+                      else place(built, None))
+            move = placed.location * built.location.inverse()
+            expected = (move * Location(tuple(built.bounding_box().center()))).position
+            if (expected - placed.bounding_box().center()).length > 0.5:
+                raise ValueError(f"{part.name}'s assembly_pose does more than move it; "
+                                 "its paper cannot be placed")
+            decals.extend(library.move_decal(decal, move) for decal in found)
+    return decals
+
+
+def record_finished(project: Path, written: list, source: Path, decals: list, size: int) -> Path:
+    """Merge each finished image ``written`` (``[(path, azimuth,
+    elevation)]``) into the CAD project's ``measure/finished-renders.json``,
+    keyed by its path under the project: its sha256, its source, its camera,
+    and the Print Pieces drawn on it (their art loaded). The seal reads it
+    back (ADR 0103 amendment, 2026-11-30)."""
+    import json
+
+    record_path = project / FINISHED_RECORD
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        images = dict(record["images"]) if record.get("kind") == FINISHED_RECORD_KIND else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        images = {}
+    pieces = sorted({decal["piece"] for decal in decals})
+    for path, azimuth, elevation in written:
+        resolved = path.resolve()
+        try:
+            key = resolved.relative_to(project.resolve()).as_posix()
+        except ValueError:
+            key = str(resolved)
+        images[key] = {"mode": "finished", "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                       "source": source.name, "camera": [azimuth, elevation], "size": size,
+                       "decals": len(decals), "pieces": pieces}
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps({"schema_version": 1, "kind": FINISHED_RECORD_KIND,
+                                       "images": dict(sorted(images.items()))},
+                                      indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return record_path
+
+
 def _sample(image, s, t):
     """Nearest texel of ``image`` at (s, t) in [0, 1], t up."""
     height, width = image.shape[:2]
@@ -822,6 +958,14 @@ def compose_sheet(tiles, tile: int = SHEET_TILE, columns: int = SHEET_COLUMNS):
 def parse_view(text: str):
     if text in NAMED_VIEWS:
         return text, *NAMED_VIEWS[text]
+    if "=" in text:
+        # NAME=AZ,EL: the camera written as NAME.png (snap/iso.png at a
+        # Reference Camera).
+        name, _, camera = text.partition("=")
+        if not name or not all(c.isalnum() or c in "-_" for c in name) or name == SHEET_NAME:
+            raise argparse.ArgumentTypeError(f"view name must be letters, digits, - or _, not {name!r}")
+        _label, azimuth, elevation = parse_view(camera)
+        return name, azimuth, elevation
     fields = text.split(",")
     if len(fields) != 2:
         raise argparse.ArgumentTypeError(f"view must be a name or AZ,EL, not {text!r}")
@@ -933,7 +1077,21 @@ def main(argv=None) -> int:
         action="store_true",
         help="also write sheet.png, every rendered view labelled in one grid",
     )
+    parser.add_argument(
+        "--finished",
+        action="store_true",
+        help="the finished look: an assembly entry also draws every Component's Print Pieces, placed by "
+             "its assembly_pose, and each image is recorded in the project's measure/finished-renders.json "
+             "(ADR 0103 amendment). Without Print Pieces the images are the plain render's bytes",
+    )
+    parser.add_argument(
+        "--contract",
+        type=Path,
+        help="with --finished: the Design Contract whose geometry counts place each instance's paper",
+    )
     args = parser.parse_args(argv)
+    if args.contract is not None and not args.finished:
+        parser.error("--contract goes with --finished")
     if args.self_check:
         return self_check()
     if args.source is None:
@@ -945,25 +1103,35 @@ def main(argv=None) -> int:
     if args.angular_tolerance is not None and not 0.0 < args.angular_tolerance <= 1.0:
         parser.error("--angular-tolerance must be in (0, 1] radians")
 
+    views = [parse_view(value) for value in (args.view or ["iso"])]
     source, shape = build_shape(args.source)
+    if args.finished:
+        if not source.name.endswith(ENTRY_SUFFIX):
+            parser.error("--finished renders a .step.py entry; a STEP file carries no Print Piece")
+        if getattr(shape, PRINT_DECALS_ATTR, None) is None:
+            # An assembly entry: its Components' decals, placed as it places them.
+            counts = contract_counts(args.contract) if args.contract is not None else None
+            setattr(shape, PRINT_DECALS_ATTR, assembly_decals(source, counts))
     occurrences = tessellate_occurrences(shape, args.tolerance, args.angular_tolerance, cache_entry=source)
     decals = load_decal_art(source, getattr(shape, PRINT_DECALS_ATTR, None) or [])
-    views = [parse_view(value) for value in (args.view or ["iso"])]
     out = args.out or source.parent / "snap" / "review"
     out.mkdir(parents=True, exist_ok=True)
     if args.sheet and any(label == SHEET_NAME for label, _az, _el in views):
         parser.error(f"--sheet writes {SHEET_NAME}.png; no view may use that name")
-    tiles = []
+    tiles, written = [], []
     for label, azimuth, elevation in views:
         path = out / f"{label}.png"
         image = render(occurrences, azimuth, elevation, args.size, args.pad, decals=decals)
         image.save(path)
         tiles.append((label, image))
+        written.append((path, azimuth, elevation))
         print(path)
     if args.sheet:
         path = out / f"{SHEET_NAME}.png"
         compose_sheet(tiles).save(path)
         print(path)
+    if args.finished:
+        print(record_finished(source.parent, written, source, decals, args.size))
     return 0
 
 

@@ -2507,6 +2507,8 @@ class ReferenceCameraRoundTest(unittest.TestCase):
             self.assertFalse(any(arg.startswith("--view=") for arg in stance))
             # The comparison render is the Display Pose entry, at the Reference Camera.
             self.assertEqual(Path(posed[2]).name, "display_pose_body.step.py")
+            # Beside a Reference Image the paper is drawn (ADR 0091 decision 8).
+            self.assertIn("\nPAPER = True\n", Path(posed[2]).read_text())
             self.assertIn("--view=90,15", posed)
             self.assertEqual(Path(posed[posed.index("-o") + 1]).name, "display-pose")
             out = Path(summary["out"])
