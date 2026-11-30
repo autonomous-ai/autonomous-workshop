@@ -413,10 +413,42 @@ def _leaves(shape, parent_location=None, inherited_colour=None):
         for child in children:
             yield from _leaves(child, location, colour)
     else:
-        placed = shape if parent_location is None else shape.moved(parent_location)
+        placed = shape if parent_location is None else _placed(shape, parent_location)
         if getattr(placed, "color", None) is None and colour is not None:
             placed.color = colour
         yield placed
+
+
+def _placed(shape, location):
+    """``shape`` at ``location``, as ``shape.moved(location)`` places it,
+    without its deep copy.
+
+    Workshop (2026-11-30): ``moved`` deep-copies the leaf before it replaces
+    the copy's B-rep with ``wrapped.Moved(location)``, and a leaf's
+    attributes reach its parent assembly, so every leaf copied the whole
+    tree: the Kyoto kit's 120-Part render spent about 40 of its 42 minutes,
+    and 31 GB, there. The placed leaf is the same ``wrapped.Moved`` TopoDS
+    with the leaf's own colour and label, so its triangles and its
+    tessellation cache key are those ``moved`` gave. It is built as the
+    leaf's topology class (a ``Box`` is placed as the ``Solid`` it is); a
+    leaf that class cannot hold is placed by ``moved`` as before.
+    """
+    from build123d.topology.shape_core import downcast
+
+    kind = next((cls for cls in type(shape).__mro__ if cls.__module__.startswith("build123d.topology")),
+                type(shape))
+    try:
+        placed = kind(downcast(shape.wrapped.Moved(location.wrapped)))
+    except (TypeError, ValueError, AttributeError):
+        return shape.moved(location)
+    for name in ("color", "label"):
+        value = getattr(shape, name, None)
+        if value is not None:
+            try:
+                setattr(placed, name, value)
+            except (AttributeError, TypeError, ValueError):
+                pass
+    return placed
 
 
 @functools.lru_cache(maxsize=1)
