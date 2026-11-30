@@ -870,7 +870,33 @@ def prechecks(args, *, checklist: Path | None) -> tuple:
         raise Refusal("make_round read another contract than %s" % contract)
     check_rules(proof, record)
     check_final_files(proof)
+    check_seed_size(proof, record, checklist, getattr(args, "kit_manual_bytes", None))
     return proof, contract, verdict, design_contract, check_inputs, record
+
+
+def check_seed_size(proof: Path, record: dict, checklist: Path | None, kit_manual: bytes | None) -> None:
+    """Refuse, before the batch, a seal whose seed the run would refuse as
+    too large (``workshop.wish.seed.seed_size_problems``, the same limits
+    the run start checks): the seed files as the seal will leave them, each
+    Component's built STEP as its ``approved/`` copy, the checklist and the
+    kit Manual. ``APPROVAL.json`` is not written yet; the wish's own check
+    at the seal's end counts it."""
+
+    from workshop.wish.seed import seed_size_problems
+
+    sizes = {path: (proof / path).stat().st_size for path in manifest(proof)
+             if not path.startswith(APPROVED_DIR + "/")}
+    for role in record.get("components") or {}:
+        built = proof / ("part_%s.step" % role)
+        if built.is_file():
+            sizes["%s/%s" % (APPROVED_DIR, built.name)] = built.stat().st_size
+    if checklist is not None and checklist.is_file():
+        sizes[CHECKLIST] = checklist.stat().st_size
+    if kit_manual is not None:
+        sizes[KIT_MANUAL_FILE] = len(kit_manual)
+    problems = seed_size_problems(sizes)
+    if problems:
+        raise Refusal("a seeded run would refuse this Proof's seed: %s" % "; ".join(problems))
 
 
 def preflight(args) -> dict:

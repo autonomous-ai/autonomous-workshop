@@ -2251,8 +2251,8 @@ class AgentRunTest(unittest.TestCase):
         simulated_sizes = {}
         read_artifact = agent_run_module._read_relative_regular
 
-        def read_with_simulated_size(root, relative):
-            content, actual_size = read_artifact(root, relative)
+        def read_with_simulated_size(root, relative, *maximum):
+            content, actual_size = read_artifact(root, relative, *maximum)
             return content, simulated_sizes.get(relative.as_posix(), actual_size)
 
         def sized_outcome(stage, transition, name, size):

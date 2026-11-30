@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import json
 import unittest
+from unittest import mock
 
 from tests.skills import test_seal_proof as seal_tests
 from workshop.errors import ContractError
+from workshop.wish import seed as seed_module
 from workshop.wish.seed import copy_seed, manifest_sha256, seed_manifest, validate_seed
 
 
@@ -56,6 +58,32 @@ class SeedValidationTest(unittest.TestCase):
         self.assertEqual((seed.approved_by, seed.date), ("owner", "2026-11-02"))
         self.assertEqual(seed.components["body"]["carry_key"], "key")
         self.assertEqual(dict(seed.files), seed_manifest(self.proof))
+
+    def sizes(self):
+        """The sealed seed's files, APPROVAL.json included, by size."""
+        approval = json.loads(self.approval_path.read_text())
+        sizes = {name: (self.proof / name).stat().st_size for name in approval["manifest"]}
+        sizes["APPROVAL.json"] = self.approval_path.stat().st_size
+        return sizes
+
+    def test_a_seed_at_its_limits_validates(self):
+        # Kyoto kit (2026-11-30): `workshop wish --seed-source` checks the
+        # run's seed limits before it starts anything.
+        sizes = self.sizes()
+        with mock.patch.multiple(seed_module, MAX_SEED_FILE_BYTES=max(sizes.values()),
+                                 MAX_SEED_TOTAL_BYTES=sum(sizes.values()), MAX_SEED_FILES=len(sizes)):
+            self._validate()
+
+    def test_a_seed_over_a_limit_is_refused_naming_it(self):
+        sizes = self.sizes()
+        largest = max(sizes, key=sizes.get)
+        for limits, words in (
+                ({"MAX_SEED_FILE_BYTES": sizes[largest] - 1},
+                 "seed file %s is %d bytes, above the per-file limit" % (largest, sizes[largest])),
+                ({"MAX_SEED_TOTAL_BYTES": sum(sizes.values()) - 1}, "above the total limit"),
+                ({"MAX_SEED_FILES": len(sizes) - 1}, "the seed has %d files" % len(sizes))):
+            with self.subTest(limits=limits), mock.patch.multiple(seed_module, **limits):
+                self._refused(words)
 
     def test_a_seed_whose_renders_the_make_finalizer_would_refuse_is_refused(self):
         # A seal made before the seal checked them still starts no run that

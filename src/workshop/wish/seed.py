@@ -311,6 +311,35 @@ def check_critic_requirements(critic: Any, design_contract: Mapping[str, Any]) -
 MAX_APPROVAL_BYTES = 4 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
+# ADR 0096: an Approved Proof sealed under a run's seed/ has its own byte
+# budget, apart from the constitution and skills. The host reads every seed
+# file into memory to hash and materialize it, at run start and on every
+# checkpoint load, so the budget bounds that memory. A single-Component kit
+# carries one whole-kit STEP: Kyoto's approved/part_gion-canal.step is
+# 201,700,517 bytes and its seed 222,558,517 (2026-11-30). The run start
+# (`agent_run`), `workshop wish --seed-source` and `seal_proof.py` all check
+# these same numbers, so a seal a run would refuse fails at the seal.
+MAX_SEED_FILE_BYTES = 512 * 1024 * 1024
+MAX_SEED_TOTAL_BYTES = 1024 * 1024 * 1024
+MAX_SEED_FILES = 1024
+
+
+def seed_size_problems(sizes: Mapping[str, int]) -> tuple:
+    """Every way seed files of ``sizes`` (relative path -> bytes, the
+    APPROVAL.json included) break the seed limits; empty when they fit."""
+
+    problems = []
+    if len(sizes) > MAX_SEED_FILES:
+        problems.append("the seed has %d files, above the limit of %d" % (len(sizes), MAX_SEED_FILES))
+    for name, size in sorted(sizes.items()):
+        if size > MAX_SEED_FILE_BYTES:
+            problems.append("seed file %s is %d bytes, above the per-file limit of %d"
+                            % (name, size, MAX_SEED_FILE_BYTES))
+    total = sum(sizes.values())
+    if total > MAX_SEED_TOTAL_BYTES:
+        problems.append("the seed is %d bytes, above the total limit of %d" % (total, MAX_SEED_TOTAL_BYTES))
+    return tuple(problems)
+
 
 @dataclass(frozen=True)
 class SeedApproval:
@@ -446,6 +475,11 @@ def validate_seed(directory: Path, geometry_ids, contract_sha256: str,
         if names:
             raise ContractError("seed: %s file(s) against the approval's manifest: %s"
                                 % (label, ", ".join(names[:8])))
+    sizes = {name: (directory / name).stat().st_size for name in sealed}
+    sizes[APPROVAL_NAME] = len(raw)
+    too_large = seed_size_problems(sizes)
+    if too_large:
+        raise ContractError("seed: %s" % "; ".join(too_large))
 
     critic = approval.get("critic")
     for name, digest in ((CRITIC_NAME, critic.get("sha256") if isinstance(critic, dict) else None),
