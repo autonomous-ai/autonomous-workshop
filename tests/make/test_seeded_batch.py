@@ -295,8 +295,9 @@ class PlanTest(unittest.TestCase):
         steps = self._run_plan()
         self.assertEqual([step.layer for step in steps], sorted((step.layer for step in steps),
                                                                 key=sb.LAYERS.index))
-        self.assertEqual({step.layer for step in steps}, set(sb.LAYERS) - {"preflight"},
-                         "the cheap gates layer is the design plan's; the run's final verification runs them")
+        self.assertEqual({step.layer for step in steps}, set(sb.LAYERS) - {"preflight", "tree"},
+                         "the cheap gates and tree layers are the design plan's; the run's final verification "
+                         "and component rounds run them")
         ids = [step.id for step in steps]
         for expected in ("prepare", "project", "shared-helpers", "component:body", "component:lid",
                          "interface:hinge", "bought-model", "check-power", "check-mount", "check-motion",
@@ -494,7 +495,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(run[-3:], ["final-verification", "product", "finalizer"])
         design = [step.id for step in sb.design_plan(self._inputs(printed_parts=kit))]
         self.assertNotIn("package-check", design)
-        self.assertEqual(design[-1], "final-verification")
+        self.assertEqual(design[-3:], ["final-verification", "tree:body", "tree:lid"])
         # A toy that is no kit keeps both.
         self.assertIn("parts", [step.id for step in self._run_plan()])
         self.assertIn("package-check", [step.id for step in sb.design_plan(self._inputs())])
@@ -585,14 +586,17 @@ class DesignTreeStepsTest(unittest.TestCase):
         base.update(changes)
         return sb.PlanInputs(**base)
 
-    def test_a_kit_seal_runs_every_components_tree_steps_in_the_cheap_layer(self):
+    def test_a_kit_seal_runs_every_components_tree_steps_last(self):
+        """Kyoto's tree took 3.8 h; every gate that takes minutes runs
+        before it, so a cheap defect never waits on it (2026-12-01)."""
         steps = sb.design_plan(self._inputs())
         ids = [step.id for step in steps]
-        self.assertEqual(ids, ["project", "shared-helpers", "preflight", "tree:body", "tree:lid", "print-gates",
-                               "final-verification"])
+        self.assertEqual(ids, ["project", "shared-helpers", "preflight", "print-gates", "final-verification",
+                               "tree:body", "tree:lid"])
+        self.assertEqual(sb.PREFLIGHT_LAYERS, ("project", "shared-helpers", "preflight", "components", "tree"))
         for role in ("body", "lid"):
             step = steps[ids.index("tree:%s" % role)]
-            self.assertEqual(step.layer, "preflight")
+            self.assertEqual(step.layer, "tree")
             self.assertIn(step.layer, sb.PREFLIGHT_LAYERS, "seal_proof preflight runs it too")
             self.assertEqual(step.argv[2:], ("/proof", "--component", role, "--nozzle", "0.4", "--json"))
             self.assertIn("part_%s.step.py" % role, step.inputs)
@@ -649,6 +653,7 @@ class DesignTreeStepsTest(unittest.TestCase):
         self.assertGreater(need, 2 * 13900.0, "headroom over Kyoto's measured time")
         self.assertEqual(steps["tree:lid"].deadline_s, sb.TREE_MIN_S + sb.FINAL_REPORT_MARGIN_S)
         self.assertGreaterEqual(steps["tree:lid"].deadline_s, sb.DEFAULT_DEADLINES["preflight"])
+        self.assertEqual(sb.DEFAULT_DEADLINES["tree"], sb.DEFAULT_DEADLINES["preflight"], "the same floor")
         # the seal and its preflight run these very steps
         design = {step.id: step for step in sb.design_plan(self._inputs(tree_loads=kyoto))}
         self.assertEqual(design["tree:body"].deadline_s, need)
@@ -700,7 +705,9 @@ class DesignTreeStepsTest(unittest.TestCase):
             self.assertEqual(Path(step.argv[1]).resolve(), Path(command[1]).resolve())
             self.assertEqual(list(step.argv[2:]), command[2:])
 
-    def test_a_failing_tree_step_refuses_the_preflight_and_skips_the_print_gates(self):
+    def test_a_failing_tree_step_refuses_the_preflight_after_the_print_gates(self):
+        """The tree runs last (2026-12-01): its failure refuses the seal and
+        the preflight once every faster gate has run."""
         project = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (project / "params.py").write_text("A = 1\n")
         (project / "measure").mkdir()
@@ -712,7 +719,8 @@ class DesignTreeStepsTest(unittest.TestCase):
                                  record_path=project / "measure/seal-preflight.json", layers=sb.PREFLIGHT_LAYERS)
         by_id = {item["id"]: item for item in preflight["steps"]}
         self.assertEqual(preflight["status"], sb.CHECK_FAILURE)
-        self.assertEqual(preflight["failed_layer"], "preflight")
+        self.assertEqual(preflight["failed_layer"], "tree")
+        self.assertEqual(by_id["print-gates"]["status"], sb.PASS)
         self.assertEqual(by_id["tree:body"]["status"], sb.CHECK_FAILURE)
         self.assertIn("cannot go in alone", by_id["tree:body"]["excerpt"])
         self.assertEqual(by_id["tree:lid"]["status"], sb.PASS)
@@ -720,15 +728,20 @@ class DesignTreeStepsTest(unittest.TestCase):
         seal = sb.run_batch(plan, project, runner=runner, record_path=project / sb.RECORD)
         by_id = {item["id"]: item for item in seal["steps"]}
         self.assertEqual(seal["status"], sb.CHECK_FAILURE)
-        for later in ("print-gates", "final-verification"):
-            self.assertEqual(by_id[later]["status"], sb.SKIPPED)
-        self.assertFalse(any("--print-gates-only" in call[0] for call in runner.calls))
+        for earlier in ("print-gates", "final-verification"):
+            self.assertEqual(by_id[earlier]["status"], sb.PASS)
+        self.assertEqual(by_id["tree:body"]["status"], sb.CHECK_FAILURE)
+        self.assertEqual([call[0] for call in runner.calls][-2:], [list(by_id["tree:body"]["argv"]),
+                                                                    list(by_id["tree:lid"]["argv"])])
 
     def test_a_failing_tree_steps_whole_output_is_kept_beside_its_record(self):
         # Kyoto (#396): the seal kept the last 2,000 characters of a kit
         # tree's JSON report, and the failures it printed first were lost.
         project = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (project / "params.py").write_text("A = 1\n")
+        (project / "measure").mkdir()
+        for report in (sb.PREFLIGHT_REPORT, sb.DESIGN_REPORT):
+            (project / report).write_text("- Result: **PASS**\n")
         failures = ["FAIL S%03d: T%02d-part#1 cannot go in alone" % (n, n % 90) for n in range(40)]
         output = ("kit tree component:body: FAIL, 0 defect(s), 40 failure(s), 0 unverified, 1 insertion "
                   "sequence(s), 0 lead route(s)\n" + "\n".join(failures) + "\n"

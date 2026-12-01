@@ -48,22 +48,47 @@ batch's print gates ran or were reused, no passing `make_round
 by a make_round that checks each Component's validity in its Display Pose
 and its print stance on the bed, over the current sources.
 
-Fail fast (ADR 0098 amendment 2026-11-17). The batch runs every cheap gate
-before the print gates: the project dry run, the Shared Helper freeze and
-`verify_project --design --preflight-only` (check_layout, generation,
-check_fit, the project audits, the spec checks and the kit's tree, Sheets,
-print layout, Print Sheet and Manual gates, with the final thresholds). A
-failure there refuses the seal in minutes, before an hour of print gates.
+Fail fast (ADR 0098 amendment 2026-11-17, reordered 2026-12-01 after the
+Kyoto kit's seals each met one defect 4 to 8 hours in). In order:
+
+0. the tools are snapshotted: `seal` and `preflight` copy everything they
+   run (all of `src/`, the design-a-toy scripts and the product-run
+   template, edits included) into `$WORKSHOP_HOME/seal-tools/<sha256>`,
+   read-only, and run again from there with that copy first on
+   `PYTHONPATH`. The pin (snapshot, tools sha256, HEAD, uncommitted
+   changes) is printed and written to `measure/seal-tools.json`. A pull or
+   an edit in the checkout cannot reach a running seal;
+1. the prechecks, in seconds: the inputs, the library
+   byte check of `features/print_details.py` and the Shared Helper freeze,
+   the seed size limits on the STEPs make_round just built, and the spec
+   files;
+2. a second, cold build of every Component, refused when its STEP bytes or
+   B-rep identity differ from the first (issue #200);
+3. the contract image renders;
+4. the batch: the project dry run, the Shared Helper freeze,
+   `verify_project --design --preflight-only` (check_layout, generation,
+   check_fit, the project audits, the spec checks and the kit's
+   cross-Component tree, Sheets, print layout, Print Sheet and Manual gates,
+   with the final thresholds), every Component's print gates, the Coupled
+   Interfaces, full final verification and the packaging check, and last
+   a kit's per-Component tree checks (`kit_tree.py --component`, hours for
+   a large kit). A failed layer skips every later one, the tree's included.
+   The order is by measured cost on the Kyoto kit (one Component, 120
+   Parts): the second build about a minute warm, the renders 2 min, the
+   cheap gates about an hour, the print gates 26-31 min, final
+   verification 1.7 h, the tree 3.8 h.
 The print-gates step of the last seal's `measure/seeded-batch.json` is
 reused when its key is unchanged (the command, make_round, every source
 the part files reach, a kit module loaded with `importlib` included, the
 contract, the skills' `LOCK.json` and `WORKSHOP_FIT_TABLE`) and its summary
 is still the bytes it wrote and passed outright; anything else reruns it,
 and a failed or UNVERIFIED result is never reused. Full final verification
-then runs every gate, the cheap ones again. `preflight` runs the prechecks
-and the cheap layers only, records them in `measure/seal-preflight.json`
+then runs every gate, the cheap ones again. `preflight` runs the prechecks,
+the renders, the cheap layers, the print gates and a kit's tree checks
+(nothing else), records them in `measure/seal-preflight.json`
 and writes no approval: it leaves `APPROVAL.json`, `approved/` and
-`measure/seeded-batch.json` as they were.
+`measure/seeded-batch.json` as they were. Its print gates rewrite
+`measure/print-gates/summary.json`, so the next seal runs them again.
 
 ADR 0098: it refuses a Proof without every check input its contract needs
 (`workshop.wish.seed.required_check_inputs`: `SEED-PRODUCT.json` and the
@@ -190,14 +215,218 @@ def manifest_sha256(files: dict[str, str]) -> str:
     return digest(files)
 
 
-def identities(proof: Path, contract: Path) -> dict:
-    """make_round --identities-only's record of the Proof."""
+def identities(proof: Path, contract: Path, *, cold: bool = False) -> dict:
+    """make_round --identities-only's record of the Proof. ``cold`` builds
+    without the warm cadgen daemon (``CADGEN_WARM``), each Component in a
+    fresh process."""
 
+    env = None
+    if cold:
+        env = {key: value for key, value in os.environ.items() if key != "CADGEN_WARM"}
     done = subprocess.run([sys.executable, str(MAKE_ROUND), str(proof), "--identities-only",
-                           "--contract", str(contract)], capture_output=True, text=True, cwd=ROOT)
+                           "--contract", str(contract)], capture_output=True, text=True, cwd=ROOT, env=env)
     if done.returncode != 0:
         raise Refusal("make_round --identities-only failed: %s" % (done.stderr.strip() or done.stdout.strip()))
     return json.loads(done.stdout)
+
+
+def check_step_bytes(proof: Path, contract: Path, record: dict) -> None:
+    """Build every Component a second time, cold, and refuse a STEP whose
+    bytes differ from the first build's (issue #200, PR #400): the seal
+    copies the STEP make_round built into ``approved/`` and refuses one the
+    batch rebuilt into other bytes, which the Kyoto kit's r11 met 7.6 h in.
+    A minute per Component here."""
+
+    again = identities(proof, contract, cold=True)
+    moved = []
+    for role, component in sorted((record.get("components") or {}).items()):
+        now = (again.get("components") or {}).get(role) or {}
+        for key in ("step_sha256", "identity"):
+            if now.get(key) != component.get(key):
+                moved.append("part_%s.step's %s (%s, then %s)" % (role, key, str(component.get(key))[:12],
+                                                                 str(now.get(key))[:12]))
+    if moved:
+        raise Refusal("two builds of the same sources wrote different bytes: %s. A seeded run carries the STEP "
+                      "a Component builds by its sha256, so the build must be byte-stable (issue #200); fix the "
+                      "writer or the part file, then seal again" % "; ".join(moved))
+
+
+# Tools pinned for the whole seal (Kyoto r13, 2026-11-30: the shared
+# checkout was pulled mid-seal, its print-details library changed under the
+# running seal, and final verification refused the Proof 6 h in). `seal` and
+# `preflight` first copy the tools they run into a private snapshot named by
+# their sha256 and run only from it: this script, the seeded batch, the
+# Workshop package, make_round, render_review and every Make skill (all of
+# `src/`), the design-a-toy scripts and the product-run template. A pull or
+# an edit in the checkout cannot reach a running seal, so nothing is
+# refused for it.
+TOOLS_ENV = "WORKSHOP_SEAL_TOOLS"
+TOOL_TREES = ("src", ".claude/skills/design-a-toy", ".agents/product-run", "pyproject.toml")
+TOOLS_RECORD = Path("measure/seal-tools.json")
+SELF = Path(__file__).resolve().relative_to(ROOT).as_posix()
+CADGEN_SRC = "src/workshop/make/skills/cad/scripts/packages/cadgen/src"
+SNAPSHOT_MANIFEST = ".seal-tools.json"
+
+
+def _git(root: Path, *argv) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", str(root), *argv], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
+
+
+def tool_files(root: Path) -> list[str]:
+    """The checkout's tool files as they are on disk, edits included: what
+    git tracks or would track under ``TOOL_TREES`` (outside git, every file
+    there but caches)."""
+
+    listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *TOOL_TREES)
+    if listed is not None:
+        names = sorted({name for name in listed.split("\0") if name})
+    else:
+        names = []
+        for tree in TOOL_TREES:
+            base = root / tree
+            found = [base] if base.is_file() else sorted(base.rglob("*")) if base.is_dir() else []
+            names += [path.relative_to(root).as_posix() for path in found
+                      if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"]
+    return [name for name in names if (root / name).is_file()]
+
+
+def tools_digest(root: Path, names) -> tuple[str, dict]:
+    files = {name: sha256(root / name) for name in names}
+    text = "".join("%s\0%s\n" % (name, digest) for name, digest in sorted(files.items()))
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest(), files
+
+
+def tools_home() -> Path:
+    """Where snapshots live: ``$WORKSHOP_HOME/seal-tools``."""
+
+    try:
+        from workshop.runtime.package_data import default_workshop_home
+        home = Path(default_workshop_home(os.environ))
+    except Exception:  # noqa: BLE001 - outside an install
+        home = Path.home() / ".local" / "share" / "autonomous-workshop"
+    return home / "seal-tools"
+
+
+def _snapshot_holds(target: Path, digest: str) -> bool:
+    try:
+        recorded = json.loads((target / SNAPSHOT_MANIFEST).read_text(encoding="utf-8"))
+        return recorded["tools_sha256"] == digest and tools_digest(target, list(recorded["files"]))[0] == digest
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _remove(path: Path) -> None:
+    def writable(function, name, _exc):
+        os.chmod(name, 0o700)
+        function(name)
+
+    shutil.rmtree(path, onexc=writable) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=writable)
+
+
+def snapshot_tools(root: Path = ROOT, home: Path | None = None) -> dict:
+    """Copy the checkout's tools into ``home/<tools sha256>`` (once: the
+    same tools share one read-only snapshot, so a batch step's command, and
+    its reuse key, is the same from seal to seal) and return the pin:
+    the snapshot's root, the tools' sha256, the checkout's HEAD and whether
+    it had uncommitted tool changes."""
+
+    root = Path(root).resolve()
+    home = Path(home) if home is not None else tools_home()
+    names = tool_files(root)
+    if SELF not in names:
+        raise Refusal("cannot snapshot the seal's tools: %s is not among the files under %s" % (SELF, root))
+    digest, files = tools_digest(root, names)
+    target = home / digest
+    if not _snapshot_holds(target, digest):
+        if target.exists():
+            _remove(target)
+        home.mkdir(parents=True, exist_ok=True)
+        building = Path(tempfile.mkdtemp(prefix=".%s-" % digest[:12], dir=home))
+        for name in names:
+            copied = building / name
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, copied)
+            shutil.copymode(root / name, copied)
+        if tools_digest(building, names)[0] != digest:
+            _remove(building)
+            raise Refusal("the tools under %s changed while they were copied; run again" % root)
+        # Each file's own sha256, by its checkout-relative path: what a
+        # future per-step reuse key would hash (the files a step loads,
+        # with the snapshot root as a placeholder), not built yet.
+        (building / SNAPSHOT_MANIFEST).write_text(
+            json.dumps({"tools_sha256": digest, "files": files}, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8")
+        for name in (*names, SNAPSHOT_MANIFEST):
+            path = building / name
+            path.chmod(path.stat().st_mode & ~0o222)
+        try:
+            building.rename(target)
+        except OSError:
+            # Another seal made the same snapshot first; keep its copy.
+            _remove(building)
+            if not _snapshot_holds(target, digest):
+                raise
+    status = _git(root, "status", "--porcelain", "--", *TOOL_TREES)
+    return {"root": str(target), "tools_sha256": digest, "files": len(files),
+            "source": str(root), "head": (_git(root, "rev-parse", "HEAD") or "").strip() or None,
+            "uncommitted": bool(status.strip()) if status is not None else None}
+
+
+def run_pinned(given) -> int:
+    """Run this command again from a snapshot of the tools, never from the
+    checkout: replaces this process."""
+
+    try:
+        pin = snapshot_tools()
+    except (OSError, Refusal) as exc:
+        print("seal_proof: %s" % exc, file=sys.stderr)
+        return 1
+    snapshot = Path(pin["root"])
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(snapshot / "src"), str(snapshot / CADGEN_SRC),
+                                         *filter(None, [os.environ.get("PYTHONPATH")])])
+    env[TOOLS_ENV] = json.dumps(pin, sort_keys=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execve(sys.executable, [sys.executable, str(snapshot / SELF), *given], env)
+    return 1  # not reached
+
+
+def pinned_tools() -> dict | None:
+    """The pin this process runs under, once it runs from its snapshot."""
+
+    try:
+        pin = json.loads(os.environ.get(TOOLS_ENV) or "null")
+    except ValueError:
+        return None
+    return pin if isinstance(pin, dict) and isinstance(pin.get("root"), str) else None
+
+
+def check_pinned(pin: dict) -> None:
+    """This process is the snapshot's own: its script and the Workshop
+    package it imports are under the pinned root."""
+
+    import workshop
+
+    root = Path(pin["root"]).resolve()
+    for what, path in (("seal_proof.py", Path(__file__).resolve()), ("the workshop package",
+                                                                     Path(workshop.__file__).resolve())):
+        if not path.is_relative_to(root):
+            raise Refusal("%s runs from %s, not from the pinned tools at %s" % (what, path, root))
+
+
+def write_tools_record(proof: Path) -> None:
+    """Record the pin beside the Proof's evidence (not part of the seed)."""
+
+    pin = pinned_tools()
+    if pin is None or not proof.is_dir():
+        return
+    (proof / TOOLS_RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (proof / TOOLS_RECORD).write_text(json.dumps(pin, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def part_measures(step: Path) -> dict:
@@ -833,7 +1062,7 @@ def check_kit_manual(proof: Path, args, design_contract: dict) -> bytes | None:
 
 
 def prechecks(args, *, checklist: Path | None) -> tuple:
-    """Everything the seal checks before its batch, in seconds:
+    """Everything the seal checks before its batch, in seconds or minutes:
     ``(proof, contract, critic verdict, design contract, check inputs,
     identities record)``."""
 
@@ -848,6 +1077,7 @@ def prechecks(args, *, checklist: Path | None) -> tuple:
     for path, what in given:
         if not path.exists():
             raise Refusal("no %s at %s" % (what, path))
+    write_tools_record(proof)
     try:
         critic = json.loads((proof / CRITIC).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -868,9 +1098,12 @@ def prechecks(args, *, checklist: Path | None) -> tuple:
     record = identities(proof, contract)
     if record.get("contract_sha256") != sha256(contract):
         raise Refusal("make_round read another contract than %s" % contract)
+    # Fail fast (2026-12-01): seconds first, then the second build (a
+    # minute per Component); every gate that takes hours comes after.
     check_rules(proof, record)
-    check_final_files(proof)
     check_seed_size(proof, record, checklist, getattr(args, "kit_manual_bytes", None))
+    check_final_files(proof)
+    check_step_bytes(proof, contract, record)
     return proof, contract, verdict, design_contract, check_inputs, record
 
 
@@ -900,10 +1133,10 @@ def check_seed_size(proof: Path, record: dict, checklist: Path | None, kit_manua
 
 
 def preflight(args) -> dict:
-    """``seal_proof.py preflight``: the seal's checks up to the print gates
-    (its prechecks and the design batch's cheap layers), so a defect a
-    seal would meet in minutes is met before hours of print gates. It
-    writes no approval: ``APPROVAL.json`` and ``approved/`` are left as
+    """``seal_proof.py preflight``: the seal's prechecks, its contract image
+    renders and the design batch's ``PREFLIGHT_LAYERS`` (the cheap gates,
+    the print gates and, last, a kit's tree checks), so a defect a seal
+    would meet is met before the seal. It writes no approval: ``APPROVAL.json`` and ``approved/`` are left as
     they were, and its batch record is ``PREFLIGHT_RECORD``."""
 
     proof, contract, _verdict, design_contract, _check_inputs, record = prechecks(args, checklist=None)
@@ -1195,6 +1428,19 @@ def main(argv=None) -> int:
     ``_main``'s own."""
 
     given = list(sys.argv[1:] if argv is None else argv)
+    command = given[0] if given and not given[0].startswith("-") else "help"
+    if command in ("seal", "preflight"):
+        pin = pinned_tools()
+        if pin is None:
+            return run_pinned(given)
+        try:
+            check_pinned(pin)
+        except Refusal as exc:
+            print("seal_proof: %s" % exc, file=sys.stderr)
+            return 1
+        print("seal_proof: running from a snapshot of the tools at %s (tools sha256 %s, HEAD %s%s)"
+              % (pin["root"], str(pin.get("tools_sha256"))[:12], str(pin.get("head"))[:12],
+                 ", with uncommitted tool changes" if pin.get("uncommitted") else ""), flush=True)
     # Every tool the seal starts gets one BLAS/OpenMP/OCCT thread unless the
     # caller set one (cad/scripts/cadthreads.py).
     import runpy
@@ -1204,7 +1450,6 @@ def main(argv=None) -> int:
         from workshop.runtime import timing_ledger
     except Exception:  # noqa: BLE001 - outside a Workshop install, no ledger
         return _main(argv)
-    command = given[0] if given and not given[0].startswith("-") else "help"
     proof = next((Path(item) for item in given[1:] if not item.startswith("-") and Path(item).is_dir()), None)
     LAST_REFUSAL.clear()
     with timing_ledger.timed("seal_proof/%s" % command, tool="seal_proof", project=proof, argv=given,
@@ -1242,7 +1487,7 @@ def _main(argv=None) -> int:
     p.add_argument("--refit", action="store_true",
                    help="the owner ordered this approved Proof rebuilt under the fit table WORKSHOP_FIT_TABLE "
                         "names (default: the current one) instead of the one it was approved with (ADR 0105)")
-    p = sub.add_parser("preflight", help="the seal's checks up to the print gates; writes no approval")
+    p = sub.add_parser("preflight", help="the seal's checks up to final verification; writes no approval")
     p.add_argument("proof")
     p.add_argument("--contract", required=True)
     p.add_argument("--images", help="where the contract's images are (default: the contract's directory)")
@@ -1266,7 +1511,7 @@ def _main(argv=None) -> int:
             return 1 if any(line.startswith("MISSING") for line in lines) else 0
         if args.command == "preflight":
             done = preflight(args)
-            print("seal_proof: preflight passed for %d Component(s); the print gates and the rest of final "
+            print("seal_proof: preflight passed for %d Component(s); the Coupled Interfaces and final "
                   "verification are the seal's" % len(done["components"]))
             return 0
         if args.command == "seal":

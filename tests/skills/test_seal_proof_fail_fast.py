@@ -8,7 +8,8 @@ print-gates step is reused while its key holds: the command, make_round, every
 source the part files reach (a kit module loaded with importlib included),
 the contract, the skills' LOCK and the fit table, with its summary unchanged
 and passed outright; anything else reruns it, and a failure is never reused.
-`seal_proof.py preflight` runs only the cheap layers and writes no approval."""
+`seal_proof.py preflight` runs the cheap layers, the print gates and a kit's
+tree checks, and writes no approval."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import json
 import unittest
 from unittest import mock
 
-from tests.skills.test_seal_proof import SealProofTest, presentation_png
+from tests.skills.test_seal_proof import SealProofTest, pinned_here, presentation_png
 
 
 class SealFailFastTest(unittest.TestCase):
@@ -46,7 +47,8 @@ class SealFailFastTest(unittest.TestCase):
 
     def _preflight(self, *extra):
         argv = ["preflight", str(self.proof), "--contract", str(self.contract), "--nozzle", "0.4", *extra]
-        with mock.patch.object(self.module, "identities", side_effect=self._record), \
+        with mock.patch.dict("os.environ", {self.module.TOOLS_ENV: pinned_here(self.module)}), \
+                mock.patch.object(self.module, "identities", side_effect=self._record), \
                 mock.patch.object(self.module, "read_contract", side_effect=lambda path: self.design_contract), \
                 mock.patch.object(self.module, "batch_runner",
                                   return_value=lambda *a: SealProofTest._batch_runner(self, *a)), \
@@ -180,14 +182,17 @@ class SealFailFastTest(unittest.TestCase):
         self.batch_calls = []
         self.assertEqual(self._preflight(), 0, self.stderr)
         self.assertTrue(self.ran("--preflight-only"))
-        self.assertEqual(self.ran("--print-gates-only"), [])
+        # The owner rule of 2026-11-21, every Component's print gates before
+        # a seal, is the preflight's too (2026-12-01); final verification
+        # stays the seal's.
+        self.assertEqual(len(self.ran("--print-gates-only")), 1)
         self.assertEqual(self.ran("--print-gates"), [])
         self.assertEqual((self.proof / "APPROVAL.json").read_bytes(), approval)
         self.assertEqual(sorted(path.name for path in (self.proof / "approved").iterdir()), copies)
         self.assertEqual((self.proof / "measure/seeded-batch.json").read_bytes(), batch,
                          "the seal's record, and its print-gate pass, are kept")
         self.assertEqual(set(self.record("measure/seal-preflight.json")),
-                         {"project", "shared-helpers", "preflight"})
+                         {"project", "shared-helpers", "preflight", "print-gates"})
         self.assertFalse(any(path.name.startswith(".seal-proof") for path in self.proof.parent.iterdir()))
 
     def test_preflight_refuses_what_the_seal_would(self):

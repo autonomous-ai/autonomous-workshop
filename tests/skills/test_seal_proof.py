@@ -83,6 +83,12 @@ def presentation_png(width: int, height: int, shade: int = 0) -> bytes:
     return out.getvalue()
 
 
+def pinned_here(module) -> str:
+    """The pin a seal reads once it runs from its snapshot: here, this
+    checkout itself, so the test runs in process."""
+    return json.dumps({"root": str(module.ROOT), "tools_sha256": "t" * 64, "head": None, "uncommitted": False})
+
+
 class SealProofTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -148,7 +154,8 @@ class SealProofTest(unittest.TestCase):
         (self.proof / "measure/print-gates").mkdir(parents=True, exist_ok=True)
         (self.proof / self.module.PRINT_GATES).write_text(json.dumps(summary))
 
-    def _record(self, proof, contract):
+    def _record(self, proof, contract, cold=False):
+        self.identity_calls = getattr(self, "identity_calls", []) + [cold]
         return {"schema_version": 1, "contract_sha256": sha(contract), "assembly_identity": "asm",
                 "components": {"body": {"identity": "B", "step_sha256": sha(proof / "part_body.step"),
                                         "imported_helpers": dict(self.imported),
@@ -160,7 +167,8 @@ class SealProofTest(unittest.TestCase):
         import importlib
 
         wish_cli = importlib.import_module("cli.main")
-        with mock.patch.object(self.module, "identities", side_effect=self._record), \
+        with mock.patch.dict("os.environ", {self.module.TOOLS_ENV: pinned_here(self.module)}), \
+                mock.patch.object(self.module, "identities", side_effect=self._record), \
                 mock.patch.object(self.module, "read_contract",
                                   side_effect=lambda path: getattr(self, "design_contract", {})), \
                 mock.patch.object(wish_cli, "_load_sealed_contract",
@@ -387,8 +395,8 @@ class SealProofTest(unittest.TestCase):
 
     def test_seal_refuses_a_step_make_round_did_not_build(self):
         record = self._record
-        def stale(proof, contract):
-            document = record(proof, contract)
+        def stale(proof, contract, cold=False):
+            document = record(proof, contract, cold)
             document["components"]["body"]["step_sha256"] = "0" * 64
             return document
         self._record = stale
@@ -732,8 +740,8 @@ class SealCheckInputsTest(unittest.TestCase):
         self._image_contract()
         record = self._record
 
-        def keyed(proof, contract):
-            found = record(proof, contract)
+        def keyed(proof, contract, cold=False):
+            found = record(proof, contract, cold)
             found["components"]["body"]["carry_key"] = sha(self.design / "ref-02-body.jpg")
             return found
 
@@ -747,8 +755,10 @@ class SealCheckInputsTest(unittest.TestCase):
         # A B-rep that moves while the images are sealed is refused.
         calls = []
 
-        def moving(proof, contract):
-            found = keyed(proof, contract)
+        def moving(proof, contract, cold=False):
+            found = keyed(proof, contract, cold)
+            if cold:
+                return found  # the second build before the batch agrees
             calls.append(1)
             if len(calls) > 1:
                 found["components"]["body"]["identity"] = "moved"

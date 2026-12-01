@@ -31,7 +31,9 @@ seeded run, as the run user, with the run's materialized tools.
 owner's approval is sealed (owner decision 5): the layers that need no run
 state, so a defect is found at design cost. Its ``preflight`` layer runs
 final verification's cheap gates (``--preflight-only``) before the print
-gates, so a stale spec, layout, tree or Manual fails in minutes.
+gates, so a stale spec, layout or Manual fails in minutes, and its
+``tree`` layer, a kit's Assembly Tree checks, runs last: every gate that
+takes minutes runs before the one that takes hours (2026-12-01).
 """
 
 from __future__ import annotations
@@ -66,6 +68,11 @@ LAYERS = (
     "product",
     "parts",
     "finalize",
+    # A kit's Assembly Tree checks, the design plan's slowest step (Kyoto's
+    # one Component took 3.8 h at one thread): last, after every gate that
+    # takes minutes, so a cheap defect refuses the seal before it starts
+    # (seal fail-fast, 2026-12-01). The run plan has no step here.
+    "tree",
 )
 RECORD = "measure/seeded-batch.json"
 RECORD_KIND = "workshop-seeded-batch"
@@ -104,6 +111,7 @@ DEFAULT_DEADLINES = {
     "product": 300.0,
     "parts": 600.0,
     "finalize": 900.0,
+    "tree": 3600.0,
 }
 # What a repair turn may still do; carried in the failure packet so the turn
 # need not read the whole Make card to learn them.
@@ -891,9 +899,11 @@ DESIGN_REPORT = "measure/design-verification.md"
 # The design plan's cheap final gates, before the print gates
 # (ADR 0098 amendment 2026-11-17).
 PREFLIGHT_REPORT = "measure/design-preflight.md"
-# The layers ``seal_proof.py preflight`` runs: everything before the print
-# gates, which take hours.
-PREFLIGHT_LAYERS = ("project", "shared-helpers", "preflight")
+# The layers ``seal_proof.py preflight`` runs: the cheap gates, the print
+# gates (the owner rule of 2026-11-21: every Component's print gates before
+# a seal) and, last, a kit's tree checks. Not the interfaces, final
+# verification or packaging, which are the seal's.
+PREFLIGHT_LAYERS = ("project", "shared-helpers", "preflight", "components", "tree")
 # What decides a Proof's print gates beyond its sources: the fit table its
 # builds read (Workshop ADR 0105).
 PRINT_GATES_ENV = ("WORKSHOP_FIT_TABLE",)
@@ -974,8 +984,8 @@ def coupled_interface_ids(contract: Mapping[str, Any]) -> tuple:
 
 
 def tree_steps(inputs: PlanInputs) -> list:
-    """One step per Component of a kit, in the cheap gates layer: the tree
-    check a run's component round runs, by make_round's own command
+    """One step per Component of a kit, in the last layer (``tree``): the
+    tree check a run's component round runs, by make_round's own command
     (``tree_job``: ``kit_tree.py PROJECT --component ROLE --nozzle N
     --json``) less the round's manifest file. Its builds read the fit
     table, which joins the reuse key. Nothing for a toy that is no kit."""
@@ -983,12 +993,12 @@ def tree_steps(inputs: PlanInputs) -> list:
     if not inputs.printed_parts:
         return []
     kit_tree = _tool(inputs, "make-round", "scripts", "kit_tree.py")
-    return [Step("tree:%s" % role, "preflight",
+    return [Step("tree:%s" % role, "tree",
                  (inputs.python, kit_tree, str(inputs.project), "--component", role,
                   "--nozzle", str(inputs.nozzle), "--json"),
                  inputs=("params.py", "features", "part_%s.step.py" % role, sources_of(role), "tree"),
                  env_keys=PRINT_GATES_ENV,
-                 deadline_s=max(DEFAULT_DEADLINES["preflight"], tree_seconds(inputs, role) + FINAL_REPORT_MARGIN_S))
+                 deadline_s=max(DEFAULT_DEADLINES["tree"], tree_seconds(inputs, role) + FINAL_REPORT_MARGIN_S))
             for role in inputs.roles]
 
 
@@ -1007,14 +1017,16 @@ def design_plan(inputs: PlanInputs) -> list:
     make_round = _tool(inputs, "make-round", "scripts", "make_round")
     contract = str(inputs.contract_path)
     steps = _common_layers(inputs, design=True)
-    # The cheap final gates first (2026-11-17): a stale spec, layout, tree or
+    # The cheap final gates first (2026-11-17): a stale spec, layout or
     # Manual fails in minutes, before the print gates spend hours.
     steps.append(_final_step(inputs, PREFLIGHT_REPORT, design=True, preflight=True))
     # A kit's Assembly Tree checks wholly inside each Component (ADR 0092),
     # which the run's component rounds run and final verification's
     # cross-Component tree does not: the Miami kit sealed, then every
-    # component round failed its own tree steps. Cheap, so preflight runs
-    # them too.
+    # component round failed its own tree steps. Preflight runs them too.
+    # Their layer runs last (2026-12-01): Kyoto's took 3.8 h, and every
+    # defect a seal met after them (an overhang, a check_layout refusal)
+    # was found 4 to 8 hours in.
     steps += tree_steps(inputs)
     # One run gates every Component, sharing make_round's one allowance. A
     # pass is reused while its key holds: the command, make_round's bytes,

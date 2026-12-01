@@ -481,15 +481,15 @@ Tree and Manual.
   footprints and gates, not print physics: also run the print gates on
   every finished sheet cell, because a tab can print in air while
   `kit_sheets.py check` passes (Miami parapet ring, 2026-11-15).
-- **Run the full print gates on every Component before the seal.** The
-  seal's preflight (`seal_proof.py preflight`) runs only the cheap gates and
-  no print gates; `check_mesh`, `check_overhang` and `check_thickness` first
-  run inside the seal itself and again in the build's final verification,
-  each pass over an hour. Run them on each Component's `.step.py` yourself
-  (minutes each) and fix every wall, taper and overhang first. Why: the
-  Miami kit passed preflight, then the seal refused a 0.13 mm tooth and a
-  0.55 mm rim wall in the kiosk drum, costing another seal chain (owner,
-  2026-11-21).
+- **Run the full print gates on every Component before the seal.** Run
+  `check_mesh`, `check_overhang` and `check_thickness` on each Component's
+  `.step.py` yourself while designing (minutes each). Fix every wall, taper
+  and overhang first. Since 2026-12-01, `seal_proof.py preflight` also runs
+  every Component's print gates before its tree checks. Why: the Miami kit
+  passed preflight, then the seal refused a 0.13 mm tooth and a 0.55 mm rim
+  wall in the kiosk drum, costing another seal chain (owner, 2026-11-21).
+  Kyoto's L19 overhang was found 5.9 h into a seal the same way; its gate
+  took one minute (2026-11-29).
 - **The play feature is the hero.** Size the scene so the mechanism reads
   first, for example by widening the canal so the drawbridge is large.
 - **A mechanism concept is not proven by a clash check.** Before
@@ -573,6 +573,66 @@ estimate it:
   `workshop wish` or `workshop fix`, as before. Why: the toys page has no
   audience yet, so an unreviewed publish costs nothing, and stopping a run
   wastes it.
+
+### Long seals
+
+Why for all of these: the Kyoto kit (2026-11-26 to 12-01) took five seals
+of 4 to 8 hours each. Each found one defect, and four of the five could
+have been found in minutes
+(`toys-spec/mini-city-organizer/kyoto-kit/process-review-2026-12-01/REVIEW.md`).
+
+- **Pin a worktree for every long run.** Run seals, preflights, tree checks
+  and other runs over an hour from your own detached worktree, never from
+  the shared checkout. Setup:
+  - `git worktree add --detach <dir> origin/main`;
+  - copy `.python-version` and `uv.toml` into it;
+  - `uv sync`.
+
+  `seal_proof.py seal` and `preflight` also run from a private snapshot of
+  their tools (`measure/seal-tools.json`). Why: Kyoto's r13 seal ran in the
+  shared checkout, and a library changed under it 6 h in.
+- **Never pull the shared checkout while a seal or long run uses it**, and
+  never tell another agent to. Pull it only when nothing runs from it. Why:
+  a "Pull main" sent to the New York agent during Kyoto's r13 cost that
+  seal.
+- **Before a large seal, check the open issues and the host limits.** List
+  the open issues on the tools the seal relies on. Compare the real files on
+  disk with:
+  - the seed limits;
+  - the Pack member limit;
+  - Factory's per-file limit.
+
+  Why: STEP bytes that were not stable (issue #200, open for a month) cost
+  Kyoto's r11. Its 201 MB STEP sat on disk 7.6 h before the wish refused
+  it.
+- **Find every cheap defect before a reseal.** While a builder's fix is in
+  flight, the toy agent runs the remaining fast-tier checks on the waiting
+  toy itself, so every cheap defect shows up at once:
+  - a second build compared byte for byte;
+  - the seed limits on the real files;
+  - the contract renders;
+  - each Component's print gates;
+  - check_layout and `verify_project --preflight-only`.
+
+  Run each separately, since the seal stops at its first failure. Reseal
+  only when all pass, never to find the next defect. Why: Kyoto met its
+  defects one seal at a time while it waited 17.8 h for one fix.
+- **A builder verifies a seal fix by rerunning only the exact step that
+  failed** on the waiting toy's Proof: the same command and the same
+  Component or Interface, with the fixed tools. It also reruns any step
+  downstream of that one in the seal's serial chains:
+  - Shared Helper freeze, then the Coupled Interface checks;
+  - print gates, then the seal's check of their summary;
+  - final verification, then the packaging check;
+  - identities, then `approved/`, then `APPROVAL.json`, then the wish
+    readiness check.
+
+  For example, a print-gates fix also reruns the summary check. Run no
+  other step, no extra fast tier, and no dry run of the whole seal: the toy
+  agent's checks and the reseal do that. Report the measured minutes. Other
+  seal steps read none of each other's outputs; their order only makes
+  them fail fast (`docs/research/seal-reuse-2026-12-01.md`). Why: one Kyoto
+  fix took 17.8 h, proven with four full 3.5 h trees (owner, 2026-12-01).
 
 ## Approvals
 

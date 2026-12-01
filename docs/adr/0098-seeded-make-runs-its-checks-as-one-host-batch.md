@@ -729,3 +729,96 @@ refuses such renders before its batch, and `validate_seed` refuses them
 when a wish starts, using the same limits
 (`workshop.wish.seed.presentation_render_problems`). The finalizer is
 unchanged.
+
+## Amendment 2026-12-01: order by measured cost, and the seal runs from a snapshot of its tools
+
+**Why.** The Kyoto kit (one Component, 120 Parts) sealed five times in a row
+and met one defect each time, 4 to 8 hours in
+(`toys-spec/mini-city-organizer/kyoto-kit/process-review-2026-12-01/REVIEW.md`).
+The 2026-11-17 amendment (#346) ordered the batch by assumed cost. It put
+the kit's `tree:<Component>` steps in the `preflight` layer as a cheap gate,
+which held for Miami (536 s). Kyoto's tree took 3.8 h. It also ran within
+one layer with `verify_project --preflight-only`, so a check_layout failure
+still waited for the tree. The print gates (26-31 min) came after the tree.
+Four of the five defects were outside the checks #346 ordered:
+- STEP bytes that changed between two builds (issue #200), met at the copy
+  into `approved/` after the whole batch;
+- a seed above the wish's size limit, met only by `workshop wish`;
+- a library changed in the shared checkout under the running seal;
+- a render that took 42 minutes, run late.
+
+**Decision.** No check, threshold or verdict changes. Order and pinning do.
+`make_round` and `LOCK.json` are unchanged.
+
+1. **Order by measured cost.** The design plan's tree steps get their own
+   last layer, `tree`, after final verification and the packaging check.
+   The run plan has no step in it. A failed layer skips every later one, the
+   tree included. On Kyoto the measured costs are:
+   - a second build, about 1 min warm;
+   - the renders, 2 min;
+   - the cheap gates, about an hour;
+   - the print gates, 26-31 min;
+   - final verification, 1.7 h;
+   - the tree, 3.8 h.
+2. **The fast tier runs before the batch.** `seal_proof.py seal` and
+   `preflight` run, in order:
+   - the prechecks: the library byte check of `features/print_details.py`
+     and the Shared Helper freeze, then the seed size and file-count limits
+     on the STEPs `make_round --identities-only` just built, then the spec
+     files;
+   - a second build of every Component, cold (without `CADGEN_WARM`),
+     refused when a STEP's sha256 or B-rep identity differs from the first
+     build's;
+   - the contract image renders;
+   - the batch.
+
+   `preflight` now runs `PREFLIGHT_LAYERS` = project, shared-helpers,
+   preflight, components (the print gates; the owner rule of 2026-11-21)
+   and tree. It still leaves the seal's record alone, but its print gates
+   rewrite `measure/print-gates/summary.json`, so the next seal runs them
+   again. No step is reused across seals beyond the existing print-gates
+   reuse.
+3. **The seal runs from a snapshot of its tools.** `seal` and `preflight`
+   first copy every file they run into
+   `$WORKSHOP_HOME/seal-tools/<tools sha256>`, read-only:
+   - all of `src/`: the Workshop package, the seeded batch, `make_round`,
+     `render_review`, the print-details library and every Make skill;
+   - the design-a-toy scripts;
+   - the product-run template;
+   - `pyproject.toml`.
+
+   The copy takes the files as they are on disk, edits included, as git
+   lists them. The command then replaces itself (`execve`) with the
+   snapshot's own `seal_proof.py`, with the snapshot's `src/` and cadgen
+   first on `PYTHONPATH`. The tools resolve their own skills from their
+   location, as a materialized run does.
+   - Before any work, it refuses if its script or the `workshop` package
+     it imports is not under the pinned root.
+   - The pin (snapshot root, tools sha256, HEAD and whether the checkout
+     had uncommitted tool changes) is printed and written to
+     `measure/seal-tools.json`, which is evidence and not part of the seed.
+   - The same tools share one snapshot, so a batch step's argv, and with it
+     the print-gates reuse key, is the same from seal to seal.
+
+   - The snapshot's `.seal-tools.json` records each file's sha256 by its
+     checkout-relative path. That keeps it usable as the base of a later
+     reuse key (argv paths normalized to a placeholder, per-step
+     loaded-file hashes instead of one whole-tool sha256;
+     `docs/research/seal-reuse-2026-12-01.md`). No reuse is built here: it
+     needs an owner decision on ADR 0098/0094.
+
+   A pull or an edit in the checkout cannot reach a running seal, so
+   nothing is refused for it. The venv's third-party packages are not
+   copied. A pull does not change them; a `uv sync` during a seal still
+   would.
+
+**Status.** Implemented with deterministic-fake tests:
+- a seed too big, a STEP that is not byte-identical and a library drift
+  each refuse the seal and the preflight with the tree never started;
+- a print-gate or `--preflight-only` failure skips the tree;
+- the snapshot is the checkout's tools, read-only, unchanged by a later
+  edit, shared and repaired;
+- one real subprocess preflight runs from its snapshot.
+
+Time to first failure was measured on a Kyoto copy with a planted
+check_layout defect; see Implementation notes below.
