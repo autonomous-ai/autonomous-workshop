@@ -36,9 +36,10 @@ reason is the receipt's `needs[0]` (`workshop status <id> --json`).
   **Contract Amendment** that supersedes the Wish's contract for Make and for
   the final review. `wish_sha256` does not change; it stays traceable which
   contract the run started from.
-- **Q7 What may change:** the reference images (same files and bytes), title,
-  inventor and envelope must stay identical. Geometries, numbers and
-  requirement rows may change. Changing an image needs `workshop fix`.
+- **Q7 What may change:** the reference images (same files and bytes), title
+  and inventor must stay identical. The envelope, geometries, numbers and
+  requirement rows may change (the owner later allowed the envelope too).
+  Changing an image needs `workshop fix`.
 - **Q8 When:** only while the run waits in Make. After Make, use `workshop fix`.
 - **Q9 How many:** unlimited, each recorded. The token budget stays the
   backstop.
@@ -106,10 +107,9 @@ reason is the receipt's `needs[0]` (`workshop status <id> --json`).
   joints section) is listed at the end of
   `build-a-toy/drafts/amend-c-notes.md`. Note the run sealed the version
   before the joint audit, so its Wish contract differs from this file in
-  envelope, base extents, foot pegs, neck collar and the new section.
-  **Q7 keeps the envelope fixed**, but this fix changes the envelope (Y 134 to
-  133.3, Z 246 to 245.5). Decide whether a measured correction of the
-  envelope is allowed in an amendment, or start a new wish instead.
+  envelope, base extents, foot pegs, neck collar and the new section. The
+  envelope change (Y 134 to 133.3, Z 246 to 245.5) is allowed in an
+  amendment, so answer this run rather than starting a new wish.
 - Answer with `--check-motion true` on the resume (resume defaults it to
   false; see `.claude/skills/build-a-toy/SKILL.md`).
 
