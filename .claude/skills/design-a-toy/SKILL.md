@@ -1408,9 +1408,10 @@ Then seal what the owner approved (ADR 0096): run `make_round <proof>
 The seal runs the Proof's print gates itself (`make_round <proof>
 --print-gates-only`, which also checks each Component in its Display Pose
 and on the bed, and that no two printed bodies share space in the
-assembled Proof), after the cheap gates, and reuses the last seal's
-passing run while nothing it reads changed; a separate run beforehand is
-not needed. Check that the
+assembled Proof), after the cheap gates. A seal or preflight reuses any
+proven step's last pass, the preflight's included, while nothing it loaded
+or read changed, and runs each kit sub-check once (ADR 0098 amendment
+2026-12-01 (B)); a separate run beforehand is not needed. Check that the
 Proof wrote its `*_spec.md` and its three `measure/` audits (proof-prompt.md,
 "Final verification inputs") and every check input its contract needs
 (proof-prompt.md, "Seed inputs"; ADR 0098): `seal_proof.py inputs
@@ -1484,7 +1485,7 @@ what it binds and refuses). Before it seals, it runs the seeded batch's
 design plan on the Proof (`measure/seeded-batch.json`). That plan is the
 build's whole batch with the build's own tools, as far as no run is needed:
 the cheap final gates first (`--preflight-only`), each Component's print
-gates (reused from the last seal while their key holds), each Coupled Interface on the Proof's
+gates, each Coupled Interface on the Proof's
 Components, final verification (`verify_project --design`, without the
 signature review the build carries) and the packaging check that every
 printed part is colour-named and resolves to one Component solid. A defect

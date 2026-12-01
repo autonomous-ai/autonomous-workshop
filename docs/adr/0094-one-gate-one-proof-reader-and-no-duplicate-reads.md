@@ -133,6 +133,11 @@ read 0.1, output 5) found:
   or the final verification. Night Charms Hall's final verification spent
   554 of its 1656 s re-measuring print gates. That costs wall-clock time,
   not money, and the owner rejected the change as not worth it (2026-10-29).
+  *Superseded for the seal on 2026-12-01:* the owner approved seal step
+  reuse, so a seal's design batch reuses a proven step's pass across
+  preflight and seal by what the step loaded, and runs each kit sub-check
+  once per batch (ADR 0098, amendment 2026-12-01 (B)). Rounds inside a run
+  are unchanged.
 - **Component references edited from the Proof render by default
   (proposal F).** Pending. On the cabinet the edited images kept every
   ornament the free drawings had, and added surface detail. They lost only

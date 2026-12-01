@@ -25,6 +25,13 @@ reach, a module loaded by name included (``batch_sources``); a print-gates
 step is reused only while its summary is the bytes it wrote and passed
 outright, nothing FAIL or UNVERIFIED (ADR 0098 amendment 2026-11-17).
 
+A seal's design batch (``policy``, ADR 0098 amendment 2026-12-01 (B))
+keys each step instead by what it loaded: it runs traced, and its key binds
+the content of every tool and Proof file it read, the environment
+fingerprint and its argv with paths as placeholders. It reuses only a pass
+of a kind with two-run determinism evidence, from a complete trace, while
+the files it wrote are intact; a reused entry names the run it came from.
+
 Two plans share the engine. ``run_plan`` is what the host runs inside a
 seeded run, as the run user, with the run's materialized tools.
 ``design_plan`` is what ``seal_proof.py seal`` runs on the Proof before the

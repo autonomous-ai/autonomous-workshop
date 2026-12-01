@@ -822,3 +822,93 @@ Four of the five defects were outside the checks #346 ordered:
 
 Time to first failure was measured on a Kyoto copy with a planted
 check_layout defect; see Implementation notes below.
+
+## Amendment 2026-12-01 (B): a seal reuses every proven step by what it loaded
+
+**Owner decision, 2026-12-01.** The owner approved seal step reuse ("ok")
+after the investigation in `docs/research/seal-reuse-2026-12-01.md`. This
+reverses the 2026-10-29 refusal recorded in ADR 0094 ("Reusing print-gate
+results across scopes ... not worth it") for the seal's design batch only.
+
+**Why the earlier keys could not be trusted.** Most earlier reuse attempts
+broke on order, not on floating point: STEP entity and colour-block order
+(#400), BinTools container order, parallel Booleans (#102) and
+address-keyed OCCT maps (#395). Those are fixed: one thread, serial
+Booleans, the `kit_kernel` child, normalized STEP style order and 1 µm
+quantization (#121). The remaining danger was the key. `step_key` held the
+argv, `argv[:2]` and the declared inputs, but not the library a step
+loads. Kyoto r14 to r15 kept the same preflight key although #410 changed
+the STEP writer that preflight runs. Reusing on that key would have reused
+a pass the new code never earned.
+
+**Decision.**
+
+1. **The key is what the step loaded.** A seal batch step runs traced:
+   `src/workshop/make/tool_trace_site/sitecustomize.py`, first on
+   `PYTHONPATH`, records every file each Python process of the step opens
+   or imports, and every process it starts. The step's reuse key
+   (`seeded_batch.traced_key`) is the sha256 of:
+   - its id and kind;
+   - its argv, with the tool root, the Proof, the contract and the
+     interpreter written as `<TOOLS>`, `<PROJECT>`, `<CONTRACT>` and
+     `<PYTHON>`, so a new snapshot or worktree path alone does not change
+     it;
+   - the bytes of its declared inputs and of the contract;
+   - the environment variables that decide its result
+     (`WORKSHOP_FIT_TABLE`, thread pins, `CADGEN_WARM`, `PYTHONHASHSEED`);
+   - the environment fingerprint: Python version, `cadquery-ocp`,
+     `build123d`, `numpy` and `trimesh` versions, and the sha256 of
+     `uv.lock`;
+   - the closure: the content hash of every tool file the step loaded,
+     every Proof file it read and did not write, every design-folder file
+     it read (`../CONTRACT.md`), and every CAD file of the Proof no source
+     builds, which a native kernel may read unseen.
+
+   No output, measurement, STEP byte or identity enters the key.
+2. **Reuse only a proven, complete pass.** A recorded step is reused only
+   when all of these hold:
+   - its kind is in `seeded_batch.DETERMINISTIC_STEPS`, every one of which
+     has two-run evidence in `docs/research/seal-determinism/`
+     (`python -m workshop.make.seal_determinism`: each step run twice in
+     separate processes from a cold `__cadgen__`, passing both times with
+     the same exit and the same bytes for every file it wrote, timings
+     taken out);
+   - it passed (`pass`, or `reused` of a pass), and for print gates its
+     summary passed outright;
+   - its closure is complete: no Python process ran unseen (a child
+     started with `-E`, `-I` or `-S`, or with an environment that drops the
+     trace and no inline source) and at least one process was traced;
+   - its key, recomputed now over the recorded closure's current bytes plus
+     any CAD file added since, is the recorded key;
+   - its reports, and every file it wrote, still have the bytes the batch
+     left.
+
+   Anything else reruns, and a FAIL or UNVERIFIED is never reused. A
+   reused entry records `reused_from: {run, key}`: the batch run that
+   earned the pass and its key. The seal's record and the preflight's
+   record are both read as earlier runs, and the later of two passes for
+   one step wins, so a preflight pass carries into the seal that follows.
+3. **One seal runs each kit sub-check once.** While a seal batch runs it
+   names a memo directory (`WORKSHOP_SEAL_MEMO`). `verify_project` and
+   `make_round` answer `check_landmarks.py`, `kit_tree.py`,
+   `kit_sheets.py`, `kit_print.py` and `kit_manual.py` from that batch's
+   earlier exit-0 run of the same command, in the same directory with the
+   same environment, when every Proof file it read or wrote still has the
+   bytes it left and no CAD file appeared since
+   (`src/workshop/make/skills/cad/scripts/seal_memo.py`). Each answer hands
+   the batch's trace the original run's trace, so the step's closure still
+   names every file that run loaded. The memo lives only for its batch and
+   never holds a failure. The two print-gate runs (`make_round
+   --print-gates-only` and the final sweep) use different reports and are
+   not merged.
+
+**What does not change.** Every gate runs as before on a first seal and on
+anything changed: no threshold, check or verdict moves. The in-run host
+batch (`run_batch` without a policy) keeps its earlier `step_key` reuse.
+`approved/` is still the build (ADR 0096), and the ledger still records
+`cache_hit` (ADR 0106).
+
+**Status.** Implemented with tests that run real traced subprocess tools:
+a changed tool file reruns exactly the steps that loaded it (the #410
+case), a moved worktree keeps the key, a FAIL, an unproven kind and an
+untraced child are never reused, and a changed output or report reruns.

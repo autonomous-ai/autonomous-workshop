@@ -220,6 +220,59 @@ class TracedReuseTest(unittest.TestCase):
         self.assertEqual(merged["preflight"]["_run"], seal["run_id"])
 
 
+class DeterminismProofTest(TracedReuseTest):
+    """``seal_determinism.run_twice``: the two-run test a kind needs before
+    it joins DETERMINISTIC_STEPS."""
+
+    def test_a_step_that_writes_the_same_bytes_twice_is_proven(self):
+        from workshop.make import seal_determinism
+
+        result = seal_determinism.run_twice(self.steps(), self.project, self.policy())
+        self.assertEqual({item["kind"]: item["deterministic"] for item in result.values()},
+                         {"preflight": True, "tree": True})
+        self.assertEqual(seal_determinism.proven_kinds({"steps": result}), {"preflight", "tree"})
+        self.assertEqual([run["status"] for run in result["tree:body"]["runs"]], ["pass", "pass"])
+
+    def test_a_step_that_writes_other_bytes_or_fails_is_not(self):
+        from workshop.make import seal_determinism
+
+        (self.tools / "tools/kit_tree.py").write_text(TREE_TOOL.replace(
+            "'{\"verdict\": \"PASS\"}'", "__import__('os').urandom(8).hex()"))
+        result = seal_determinism.run_twice(self.steps(print_exit=1), self.project, self.policy())
+        self.assertFalse(result["tree:body"]["deterministic"])
+        self.assertEqual(result["tree:body"]["differences"], ["measure/tree.json"])
+        self.assertFalse(result["preflight"]["deterministic"], "a failure proves nothing")
+        self.assertEqual(seal_determinism.proven_kinds({"steps": result}), set())
+
+    def test_only_the_timings_a_step_records_about_itself_are_ignored(self):
+        from workshop.make.seal_determinism import normalized
+
+        report = ("# Verification pipeline record\n\n- Recorded: 2026-12-01T01:10:23+00:00\n"
+                  "- Result: **PASS** (exit 0)\n- Elapsed: 4266.23 s\n\n| # | command | result | seconds |\n"
+                  "| 2 | `check_layout .` | rc=0 | 1.17 |\n[verify_project] gen: rc=0 in 39.19s\n")
+        later = report.replace("01:10:23", "05:00:00").replace("4266.23", "12.5").replace(
+            "1.17", "0.98").replace("39.19s", "41.00s")
+        self.assertEqual(normalized(report.encode(), "x.md"), normalized(later.encode(), "x.md"))
+        self.assertNotEqual(normalized(report.encode(), "x.md"),
+                            normalized(report.replace("rc=0 |", "rc=1 |").encode(), "x.md"))
+        document = {"verdict": "PASS", "duration_s": 3.2, "parts": {"a": {"volume": 12.5, "seconds": 9}}}
+        self.assertEqual(normalized(json.dumps(document).encode(), "s.json"),
+                         normalized(json.dumps({**document, "duration_s": 7}).encode(), "s.json"))
+        self.assertNotEqual(normalized(json.dumps(document).encode(), "s.json"),
+                            normalized(json.dumps({**document, "parts": {"a": {"volume": 12.6, "seconds": 9}}})
+                                       .encode(), "s.json"))
+        self.assertEqual(normalized(b"STEP bytes 1.5 s", "x.step"), b"STEP bytes 1.5 s")
+
+    def test_every_kind_a_seal_reuses_has_two_run_evidence(self):
+        from workshop.make import seal_determinism
+
+        folder = Path(seeded_batch.__file__).resolve().parents[3] / "docs/research/seal-determinism"
+        proven = set()
+        for path in sorted(folder.glob("*.json")):
+            proven |= seal_determinism.proven_kinds(json.loads(path.read_text()))
+        self.assertLessEqual(set(seeded_batch.DETERMINISTIC_STEPS), proven)
+
+
 class TraceSiteTest(unittest.TestCase):
     def test_without_the_trace_variable_it_records_nothing(self):
         import subprocess
