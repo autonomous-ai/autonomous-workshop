@@ -454,7 +454,7 @@ def _reusable(step: Step, key: str, passed: Optional[Mapping[str, Any]], project
 
 # Step kinds whose result two runs of the same inputs reproduce: the same
 # exit, and the same bytes in every file they write but their timings.
-# Each is proven by a two-run test (``prove_determinism``); its evidence
+# Each is proven by a two-run test (``python -m workshop.make.seal_determinism``); its evidence
 # is docs/research/seal-determinism/. A kind not listed always runs.
 DETERMINISTIC_STEPS = frozenset({
     "project", "shared-helpers", "preflight", "tree", "print-gates", "final-verification", "package-check",
