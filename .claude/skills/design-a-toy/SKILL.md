@@ -1428,12 +1428,52 @@ uv run python .claude/skills/design-a-toy/scripts/seal_proof.py seal <contract-d
 ```
 
 Before a seal, `seal_proof.py preflight <contract-dir>/proof --contract
-CONTRACT.md --nozzle <NOZZLE>` runs the seal's prechecks and its cheap
-gates only (the dry run, the helper freeze and `verify_project --design
---preflight-only`) and writes no approval; on a kit it finds a stale spec,
-tree, Sheet or Manual in about half an hour instead of after the print
-gates. Both `seal` and `preflight` render the contract images first, so a
-Proof that cannot render refuses before the hours of gates. A render that
+CONTRACT.md --nozzle <NOZZLE>` runs the seal's fast tier and its tree
+checks and writes no approval. Both `seal` and `preflight` run cheapest
+first, by measured cost (2026-12-01):
+1. the library byte check and the helper freeze;
+2. the seed size and file-count limits on the STEPs just built;
+3. the spec files;
+4. a second, cold build of every Component, refused when a STEP's bytes
+   differ (issue #200);
+5. the contract image renders;
+6. the dry run, the helper freeze and `verify_project --design
+   --preflight-only` (check_layout, spec, Sheets, Manual);
+7. every Component's print gates;
+8. the seal's Coupled Interfaces and final verification;
+9. last, a kit's `kit_tree.py --component` (3.8 h on Kyoto).
+
+A failure stops there, so a cheap defect costs minutes, not the tree.
+
+**Long runs use pinned tools.** `seal` and `preflight` pin their own tools:
+- They copy everything they run into `$WORKSHOP_HOME/seal-tools/<sha256>`
+  and run only from that copy.
+- They print the pin and write it to `measure/seal-tools.json`.
+
+A pull in the checkout cannot reach them. Still start every long seal,
+preflight or tree run from your own pinned worktree, so what you test is
+what you meant:
+
+```sh
+git -C <repo> fetch origin
+git -C <repo> worktree add --detach <dir> origin/main
+cp <repo>/.python-version <repo>/uv.toml <dir>/     # the machine's Python and index
+cd <dir> && uv sync && export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TBB_NUM_THREADS=1
+```
+
+Never pull or `uv sync` a checkout a running seal uses (Kyoto r13 lost 6 h).
+
+**Before a large seal** (a kit, or a seal over an hour), check:
+- the open issues on the tools it relies on (`gh issue list --search
+  "STEP OR seal OR seed OR kit_tree"`). Issue #200, STEP bytes not stable,
+  was open for a month before it cost Kyoto's r11;
+- the host limits against the real files on disk:
+  - the seed limits (`workshop.wish.seed.MAX_SEED_FILE_BYTES` and
+    `MAX_SEED_TOTAL_BYTES`);
+  - the Pack member limit (256 MiB);
+  - Factory's 256 MiB per file.
+
+  Kyoto's 201 MB STEP was on disk 7.6 h before its wish refused it. A render that
 runs out of its allowance (it grows with the kit's Parts) is refused as
 "UNVERIFIED, rerun", with its output in `measure/seal-renders/`. On a busy
 machine, `WORKSHOP_SEAL_RENDER_SECONDS` raises the allowance (ADR 0103,
