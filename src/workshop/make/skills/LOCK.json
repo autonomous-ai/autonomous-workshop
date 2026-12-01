@@ -3,7 +3,7 @@
   "schema_version": 1,
   "skills": {
     "cad": {
-      "sha256": "2a5b7416d55547f929bbc58ed8d719e5601e175350242037cb217059d108837c",
+      "sha256": "91db8218de16445a335add7b17a371c9fd20e4cbb87de6f722009a0d8af32a9d",
       "source_commit": "69d083d6fdfe76bcedfbdc726bd3444bd811876c",
       "source_url": "https://github.com/autonomous-ai/autonomous-product-to-cad"
     },
@@ -23,7 +23,7 @@
       "source_url": "https://github.com/autonomous-ai/autonomous-product-to-cad"
     },
     "make-round": {
-      "sha256": "341d9d222f95fd69860596eb81c13606e55e94a7e2e2d4e68a6e23073ef8f2b1",
+      "sha256": "48c2d247bd277c7c9d522cd0e55a44495732de74fa876e6d6715e4aff9a41948",
       "source_commit": "db64280a9ee12f3d3e8a728c64906f00a456c150",
       "source_url": "https://github.com/autonomous-ai/autonomous-workshop"
     },

@@ -19,6 +19,7 @@ import json
 import unittest
 from unittest import mock
 
+from tests.skills import test_seal_proof as seal_tests
 from tests.skills.test_seal_proof import SealProofTest, pinned_here, presentation_png
 
 
@@ -51,7 +52,7 @@ class SealFailFastTest(unittest.TestCase):
                 mock.patch.object(self.module, "identities", side_effect=self._record), \
                 mock.patch.object(self.module, "read_contract", side_effect=lambda path: self.design_contract), \
                 mock.patch.object(self.module, "batch_runner",
-                                  return_value=lambda *a: SealProofTest._batch_runner(self, *a)), \
+                                  return_value=seal_tests.traced_runner(self)), \
                 mock.patch.object(self.module, "render_runner",
                                   return_value=lambda *a: SealProofTest._render_runner(self, *a)), \
                 mock.patch.object(self.module, "run_spec_tool",
@@ -106,14 +107,31 @@ class SealFailFastTest(unittest.TestCase):
 
     # -- reuse ---------------------------------------------------------------
 
-    def test_a_passing_print_gate_is_reused_on_an_unchanged_proof(self):
+    def test_an_unchanged_proof_reuses_every_proven_step(self):
         self.assertEqual(self._seal(), 0, self.stderr)
         self.assertEqual(len(self.ran("--print-gates-only")), 1)
+        first = self.record()
         self.assertEqual(self._seal(), 0, self.stderr)
         self.assertEqual(len(self.ran("--print-gates-only")), 1, "the second seal reused it")
-        self.assertEqual(self.record()["print-gates"]["status"], "reused")
-        self.assertEqual(len(self.ran("--preflight-only")), 2, "only the print gates are reused")
-        self.assertEqual(len(self.ran("--print-gates")), 2)
+        # ADR 0098 amendment 2026-12-01: every proven step, not only the
+        # print gates, while its traced key and outputs hold.
+        self.assertEqual(len(self.ran("--preflight-only")), 1)
+        self.assertEqual(len(self.ran("--print-gates")), 1)
+        second = self.record()
+        run = json.loads((self.proof / "measure/seeded-batch.json").read_text())
+        for step in ("project", "shared-helpers", "preflight", "print-gates", "final-verification"):
+            with self.subTest(step):
+                self.assertEqual(second[step]["status"], "reused")
+                self.assertEqual(second[step]["key"], first[step]["key"])
+                self.assertEqual(second[step]["reused_from"]["key"], first[step]["key"])
+                self.assertNotEqual(second[step]["reused_from"]["run"], run["run_id"])
+        # A spec change reruns what reads it, and only that.
+        (self.proof / "toy_spec.md").write_text("# spec, reworded\n")
+        self.batch_calls = []
+        self.assertEqual(self._seal(), 0, self.stderr)
+        self.assertEqual(len(self.ran("--preflight-only")), 1)
+        self.assertEqual(len(self.ran("--print-gates")), 1)
+        self.assertEqual(self.ran("--print-gates-only"), [])
 
     def test_a_kit_module_change_reruns_the_print_gates(self):
         self.assertEqual(self._seal(), 0, self.stderr)
@@ -180,6 +198,11 @@ class SealFailFastTest(unittest.TestCase):
         copies = sorted(path.name for path in (self.proof / "approved").iterdir())
         batch = (self.proof / "measure/seeded-batch.json").read_bytes()
         self.batch_calls = []
+        # A preflight reuses the seal's passes while they hold (2026-12-01).
+        self.assertEqual(self._preflight(), 0, self.stderr)
+        self.assertEqual(self.batch_calls, [])
+        self.assertEqual({item["status"] for item in self.record("measure/seal-preflight.json").values()}, {"reused"})
+        self.contract.write_text("# Toy, amended\n")
         self.assertEqual(self._preflight(), 0, self.stderr)
         self.assertTrue(self.ran("--preflight-only"))
         # The owner rule of 2026-11-21, every Component's print gates before

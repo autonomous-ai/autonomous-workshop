@@ -1277,6 +1277,29 @@ SIDE_BY_SIDE_THREADS = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 SIDE_BY_SIDE_TOOLS = frozenset({"check_mesh", "check_overhang", "check_thickness"})
 
 
+def _seal_memo():
+    """cad/scripts/seal_memo.py, which answers a seal batch's repeated kit sub-checks."""
+    if not (SCRIPTS_DIR / "seal_memo.py").is_file():
+        import types  # a tree without the memo runs every command
+
+        return types.SimpleNamespace(run=lambda argv, cwd, execute, env: (execute(env), False))
+    return _load_sibling("seal_memo")
+
+
+_SIBLINGS: dict = {}
+
+
+def _load_sibling(name: str):
+    if name not in _SIBLINGS:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("verify_project_" + name, SCRIPTS_DIR / (name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SIBLINGS[name] = module
+    return _SIBLINGS[name]
+
+
 def verify_jobs() -> int:
     """How many independent geometry tools run at once: the print gates of
     separate targets and the inspect batch's entries. ``VERIFY_PROJECT_JOBS=1``
@@ -1393,27 +1416,39 @@ class Runner:
         if _command_label(args) in SIDE_BY_SIDE_TOOLS:
             for key, value in SIDE_BY_SIDE_THREADS.items():
                 env.setdefault(key, value)
-        with tempfile.TemporaryFile() as failures:
-            env["WORKSHOP_GEOMETRY_FAILURE_FD"] = str(failures.fileno())
-            if budget == 0:
-                stdout, return_code = "", 124
-            else:
-                process = subprocess.Popen(args, cwd=self.cwd, env=env, stdout=subprocess.PIPE,
-                                           text=True, start_new_session=True, pass_fds=(failures.fileno(),))
-                try:
-                    stdout, _ = process.communicate(timeout=budget)
-                    return_code = process.returncode
-                except (subprocess.TimeoutExpired, KeyboardInterrupt) as interrupted:
-                    if isinstance(interrupted, KeyboardInterrupt) and analysis:
-                        self.geometry_deadline = time.monotonic()
+        known = []
+
+        def execute(run_env: dict) -> tuple:
+            with tempfile.TemporaryFile() as failures:
+                run_env = {**run_env, "WORKSHOP_GEOMETRY_FAILURE_FD": str(failures.fileno())}
+                if budget == 0:
+                    stdout, return_code = "", 124
+                else:
+                    process = subprocess.Popen(args, cwd=self.cwd, env=run_env, stdout=subprocess.PIPE,
+                                               text=True, start_new_session=True, pass_fds=(failures.fileno(),))
                     try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    stdout, _ = process.communicate(timeout=5)
-                    return_code = 124
-            failures.seek(0)
-            known_failure = bool(failures.read(1))
+                        stdout, _ = process.communicate(timeout=budget)
+                        return_code = process.returncode
+                    except (subprocess.TimeoutExpired, KeyboardInterrupt) as interrupted:
+                        if isinstance(interrupted, KeyboardInterrupt) and analysis:
+                            self.geometry_deadline = time.monotonic()
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        stdout, _ = process.communicate(timeout=5)
+                        return_code = 124
+                failures.seek(0)
+                known.append(bool(failures.read(1)))
+            return return_code, stdout, None
+
+        # Inside a seal batch, a kit sub-check an earlier step of the batch
+        # already passed on these bytes is answered from its run (seal_memo).
+        (return_code, stdout, _), replayed = _seal_memo().run(args, Path(self.cwd or "."), execute, env)
+        known_failure = bool(known and known[0])
+        if replayed:
+            self._write("[verify_project] %s: answered by this seal's earlier run of the same command "
+                        "on the same bytes (seal_memo)\n" % _command_label(args))
         undecided = (3, 124) if analysis else tuple(unverified_codes)
         if return_code in undecided and not known_failure:
             check = {"id": _command_label(args) + ":" + Path(args[2]).name,

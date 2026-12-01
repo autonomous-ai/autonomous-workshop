@@ -89,6 +89,28 @@ def pinned_here(module) -> str:
     return json.dumps({"root": str(module.ROOT), "tools_sha256": "t" * 64, "head": None, "uncommitted": False})
 
 
+def traced_runner(test):
+    """``test``'s fake batch runner as a traced one (ADR 0098 amendment
+    2026-12-01): each step's process "loads" the tool it runs, argv[1],
+    and the trace names it, as tool_trace_site does for a real process."""
+
+    def run(argv, cwd, timeout, overlay=None):
+        result = SealProofTest._batch_runner(test, argv, cwd, timeout)
+        if overlay:
+            trace = Path(overlay["WORKSHOP_TOOL_TRACE"]) / ("%d.trace" % len(test.batch_calls))
+            lines = [["process", list(argv), argv[0]]]
+            if len(argv) > 1 and Path(argv[1]).is_file():
+                lines.append(["read", str(Path(argv[1]).resolve())])
+            if "--report" in argv:
+                # verify_project reads the spec it checks.
+                lines.append(["read", str((Path(cwd) / "toy_spec.md").resolve())])
+            trace.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return result
+
+    run.traces = True
+    return run
+
+
 class SealProofTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -173,7 +195,7 @@ class SealProofTest(unittest.TestCase):
                                   side_effect=lambda path: getattr(self, "design_contract", {})), \
                 mock.patch.object(wish_cli, "_load_sealed_contract",
                                   side_effect=lambda path, refs: SealProofTest._wish_contract(self, path)), \
-                mock.patch.object(self.module, "batch_runner", return_value=lambda *a: SealProofTest._batch_runner(self, *a)), \
+                mock.patch.object(self.module, "batch_runner", return_value=traced_runner(self)), \
                 mock.patch.object(self.module, "render_runner",
                                   return_value=lambda *a: SealProofTest._render_runner(self, *a)), \
                 mock.patch.object(self.module, "run_spec_tool",
@@ -598,10 +620,13 @@ class SealCheckInputsTest(unittest.TestCase):
         self.assertEqual(self._seal(), 0, self.stderr)
         approval = (self.proof / "APPROVAL.json").read_bytes()
         copies = {path.name: path.read_bytes() for path in (self.proof / "approved").iterdir()}
-        # The print gates' pass is reused (2026-11-17); the cheap gates run again.
+        # The print gates' pass is reused (2026-11-17); the cheap gates,
+        # which read the reworded spec, run again (2026-12-01).
+        (self.proof / "toy_spec.md").write_text("# spec, 40 mm\n")
         self.batch_exit = {"--preflight-only": RunResult(1, "check_spec_numbers: spec says 40 mm, source 42")}
         self.assertEqual(self._seal(), 1)
         self.assertIn("spec says 40 mm, source 42", self.stderr)
+        (self.proof / "toy_spec.md").write_text("# spec\n")
         self.assertEqual((self.proof / "APPROVAL.json").read_bytes(), approval)
         self.assertEqual({path.name: path.read_bytes() for path in (self.proof / "approved").iterdir()}, copies)
         self.assertEqual(self._beside(), [])

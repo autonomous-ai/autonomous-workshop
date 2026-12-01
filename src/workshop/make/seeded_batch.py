@@ -176,16 +176,24 @@ def environment_runner(environment: Optional[Mapping[str, str]]) -> Runner:
     """A runner whose steps see exactly ``environment`` (the host passes a
     credential-free one; None inherits, for design on the owner's machine)."""
 
-    def run(argv: Sequence[str], cwd: Path, timeout: Optional[float]) -> RunResult:
-        return _run_process(argv, cwd, timeout, environment)
+    def run(argv: Sequence[str], cwd: Path, timeout: Optional[float],
+            overlay: Optional[Mapping[str, str]] = None) -> RunResult:
+        return _run_process(argv, cwd, timeout, environment, overlay)
 
+    run.traces = True
     return run
 
 
-def subprocess_runner(argv: Sequence[str], cwd: Path, timeout: Optional[float]) -> RunResult:
+def subprocess_runner(argv: Sequence[str], cwd: Path, timeout: Optional[float],
+                      overlay: Optional[Mapping[str, str]] = None) -> RunResult:
     """Run one step with the caller's environment."""
 
-    return _run_process(argv, cwd, timeout, None)
+    return _run_process(argv, cwd, timeout, None, overlay)
+
+
+# A runner that takes ``overlay``, the variables that trace a step's
+# processes (``workshop.make.tool_trace``); a traced batch passes it.
+subprocess_runner.traces = True
 
 
 def thread_pinned(environment: Mapping[str, str]) -> dict:
@@ -199,14 +207,19 @@ def thread_pinned(environment: Mapping[str, str]) -> dict:
 
 
 def _run_process(argv: Sequence[str], cwd: Path, timeout: Optional[float],
-                 environment: Optional[Mapping[str, str]]) -> RunResult:
-    """Run one step in its own process group; a timeout kills the group."""
+                 environment: Optional[Mapping[str, str]],
+                 overlay: Optional[Mapping[str, str]] = None) -> RunResult:
+    """Run one step in its own process group; a timeout kills the group.
+    ``overlay`` adds variables over the pinned environment (a trace)."""
 
     started = time.monotonic()
+    env = thread_pinned(os.environ if environment is None else environment)
+    for name, value in (overlay or {}).items():
+        # A trace's site directory goes ahead of the path the step had.
+        env[name] = (value + os.pathsep + env[name] if name == "PYTHONPATH" and env.get(name) else value)
     try:
         process = subprocess.Popen(list(argv), cwd=str(cwd), stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, start_new_session=True,
-                                   env=thread_pinned(os.environ if environment is None else environment))
+                                   stderr=subprocess.STDOUT, start_new_session=True, env=env)
     except OSError as exc:
         return RunResult(None, "", start_error="%s: %s" % (type(exc).__name__, exc),
                          duration_s=time.monotonic() - started)
@@ -410,6 +423,218 @@ def _reusable(step: Step, key: str, passed: Optional[Mapping[str, Any]], project
             and gates_summary_passed(project, step.gates_summary))
 
 
+# ── Traced reuse (ADR 0098 amendment 2026-12-01) ───────────────────────────
+#
+# A seal reuses a step's earlier pass only when rerunning it could not give
+# another verdict: the step's kind is proven to give the same result twice
+# (``DETERMINISTIC_STEPS``), and its key, built from everything it read and
+# nothing it wrote, is the key of that pass. The key is
+#
+# - the step and its argv, with the tool root, the Proof, the contract and
+#   the interpreter written as placeholders, so another worktree or copy
+#   of the same bytes gives the same key;
+# - the bytes of every declared input (``Step.inputs``);
+# - the environment it reads (``Step.env_keys``, ``TRACED_ENV``) and the
+#   interpreter's fingerprint (Python, the CAD kernel, build123d, uv.lock);
+# - its closure (``workshop.make.tool_trace``): the bytes of every tool file
+#   its processes loaded, and of every Proof file they read but did not
+#   write, as traced in the pass.
+#
+# Only a pass is reused, never a failure; a reused step keeps the key, the
+# closure and the outputs of the run that ran it, names that run, and is
+# reused again only while the files it wrote are still the bytes the batch
+# that recorded it left.
+
+# Step kinds whose result two runs of the same inputs reproduce: the same
+# exit, and the same bytes in every file they write but their timings.
+# Each is proven by a two-run test (``prove_determinism``); its evidence
+# is docs/research/seal-determinism/. A kind not listed always runs.
+DETERMINISTIC_STEPS = frozenset({
+    "project", "shared-helpers", "preflight", "tree", "print-gates", "final-verification", "package-check",
+})
+# Variables any CAD step reads: the fit table its builds use, the thread
+# pins that keep Booleans serial (#102) and the kernel's thread count.
+TRACED_ENV = ("WORKSHOP_FIT_TABLE", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+              "TBB_NUM_THREADS", "WORKSHOP_OCC_THREADS", "PYTHONHASHSEED")
+TOOLS = "<TOOLS>"
+PROJECT = "<PROJECT>"
+CONTRACT = "<CONTRACT>"
+PYTHON = "<PYTHON>"
+
+
+@dataclass(frozen=True)
+class ReusePolicy:
+    """What a traced batch keys its steps on: the tool roots (placeholder to
+    path), the contract file, the interpreter's fingerprint and the
+    deterministic step kinds."""
+
+    roots: Mapping[str, Path]
+    contract: Optional[Path] = None
+    fingerprint: Mapping[str, Any] = field(default_factory=dict)
+    deterministic: frozenset = DETERMINISTIC_STEPS
+    # Where the batch keeps each step's trace while it runs (not the Proof).
+    trace_root: Optional[Path] = None
+
+
+def repo_root() -> Path:
+    """The checkout or tool snapshot this module was loaded from."""
+
+    return Path(__file__).resolve().parents[3]
+
+
+def seal_policy(python: str, contract: Optional[Path] = None, *, roots: Optional[Mapping[str, Path]] = None,
+                trace_root: Optional[Path] = None) -> ReusePolicy:
+    """The policy ``seal_proof.py`` runs its batch under: its own tool root
+    (the seal's snapshot) and the interpreter its steps run."""
+
+    from workshop.make import tool_trace
+
+    roots = dict(roots or {TOOLS: repo_root()})
+    lock = Path(roots[TOOLS]) / "uv.lock" if TOOLS in roots else None
+    if lock is not None and not lock.is_file():
+        # A snapshot taken before uv.lock joined it: the checkout's own.
+        lock = repo_root() / "uv.lock"
+    return ReusePolicy(roots=roots, contract=None if contract is None else Path(contract),
+                       fingerprint=tool_trace.environment_fingerprint(python, lock if lock.is_file() else None),
+                       trace_root=trace_root)
+
+
+def step_kind(step_id: str) -> str:
+    return step_id.split(":", 1)[0]
+
+
+def _placeholders(policy: ReusePolicy, project: Path, python: Optional[str]) -> list:
+    pairs = [(str(Path(root)), label) for label, root in policy.roots.items()]
+    pairs.append((str(Path(project)), PROJECT))
+    resolved = str(Path(project).resolve())
+    if resolved != str(Path(project)):
+        pairs.append((resolved, PROJECT))
+    if policy.contract is not None:
+        pairs.append((str(policy.contract), CONTRACT))
+    if python:
+        pairs.append((python, PYTHON))
+    # The longest prefix first: a skills root inside the tool root wins.
+    return sorted(pairs, key=lambda pair: -len(pair[0]))
+
+
+def normalized(value: str, pairs: Sequence[tuple]) -> str:
+    """``value`` with a known path, or a known path's prefix, as its placeholder."""
+
+    for path, label in pairs:
+        if value == path:
+            return label
+        if value.startswith(path + "/"):
+            return label + value[len(path):]
+    return value
+
+
+def key_basis(step: Step, project: Path, policy: ReusePolicy) -> dict:
+    """Everything a step's key holds but its closure."""
+
+    project = Path(project)
+    python = step.argv[0] if step.argv else None
+    pairs = _placeholders(policy, project, python)
+    inputs = {}
+    for name in step.inputs:
+        for path, digest in _input_hashes(project, name).items():
+            inputs[normalized(path, pairs)] = digest
+    env_names = sorted(set(step.env_keys) | set(TRACED_ENV))
+    if policy.contract is not None:
+        # The seal's contract, which every design step may read.
+        inputs[CONTRACT] = _sha256_bytes(policy.contract.read_bytes()) if policy.contract.is_file() else None
+    return {"id": step.id, "kind": step_kind(step.id), "argv": [normalized(item, pairs) for item in step.argv],
+            "inputs": inputs, "env": {name: os.environ.get(name) for name in env_names},
+            "fingerprint": dict(policy.fingerprint)}
+
+
+def traced_key(basis: Mapping[str, Any], closure: Mapping[str, Any]) -> str:
+    return _sha256_bytes(_canonical({"basis": _sha256_bytes(_canonical(basis)),
+                                     "tools": closure.get("tools") or {}, "project": closure.get("project") or {}}))
+
+
+def current_key(step: Step, project: Path, policy: ReusePolicy, passed: Mapping[str, Any]) -> Optional[str]:
+    """The key ``step`` would have now, over the closure ``passed`` recorded:
+    equal to that pass's key only while every file it read is unchanged."""
+
+    from workshop.make import tool_trace
+
+    closure = passed.get("closure")
+    if not isinstance(closure, Mapping):
+        return None
+    return traced_key(key_basis(step, project, policy), tool_trace.rehash(closure, policy.roots, project))
+
+
+def _outputs_intact(project: Path, passed: Mapping[str, Any]) -> bool:
+    """Every file the pass wrote is still the bytes its batch left."""
+
+    from workshop.make import tool_trace
+
+    outputs = passed.get("outputs")
+    if not isinstance(outputs, Mapping):
+        return False
+    final = passed.get("_outputs_final") or {}
+    return all(tool_trace.sha256_file(Path(project) / relative) == final.get(relative, digest)
+               for relative, digest in outputs.items())
+
+
+def traced_reuse(step: Step, project: Path, policy: ReusePolicy,
+                 passed: Optional[Mapping[str, Any]]) -> tuple:
+    """``(reusable, key)``: whether ``passed`` may stand for ``step`` now."""
+
+    if passed is None or passed.get("status") not in (PASS, REUSED):
+        return False, None
+    if step_kind(step.id) not in policy.deterministic:
+        return False, None
+    closure = passed.get("closure")
+    if not isinstance(closure, Mapping) or closure.get("complete") is not True:
+        return False, None
+    key = current_key(step, project, policy, passed)
+    if key is None or key != passed.get("key"):
+        return False, key
+    if passed.get("reports") != _report_hashes(project, step.reports):
+        return False, key
+    if step.gates_summary is not None and not gates_summary_passed(project, step.gates_summary):
+        return False, key
+    return _outputs_intact(project, passed), key
+
+
+def _merged_passes(previous: Any) -> dict:
+    """The latest pass of each step over one record or several (a seal's
+    own and its preflight's), each with the outputs its batch left."""
+
+    records = [previous] if isinstance(previous, Mapping) else list(previous or ())
+    records = [item for item in records if isinstance(item, Mapping) and item.get("kind") == RECORD_KIND]
+    records.sort(key=lambda item: item.get("finished_ns") if isinstance(item.get("finished_ns"), int) else 0)
+    passes: dict = {}
+    for record in records:
+        final = record.get("outputs_final") if isinstance(record.get("outputs_final"), Mapping) else {}
+        for step_id, item in _previous_passes(record).items():
+            passes[step_id] = {**item, "_outputs_final": final, "_run": record.get("run_id")}
+    return passes
+
+
+def _trace_step(policy: ReusePolicy, project: Path, run: Callable[[Optional[Mapping[str, str]]], Any],
+                accepts_overlay: bool, ignore: Sequence[Path]) -> tuple:
+    """Run ``step`` (``run(overlay)``) under a trace; ``(result, closure,
+    outputs)``. A runner that cannot trace gives an incomplete closure."""
+
+    import shutil
+    import tempfile
+
+    from workshop.make import tool_trace
+
+    trace_dir = Path(tempfile.mkdtemp(prefix="seal-trace-", dir=policy.trace_root))
+    started_ns = time.time_ns()
+    try:
+        result = run(tool_trace.overlay(trace_dir) if accepts_overlay else None)
+        traces = tool_trace.read_traces(trace_dir)
+    finally:
+        shutil.rmtree(trace_dir, ignore_errors=True)
+    outputs = tool_trace.written_since(project, started_ns, ignore=ignore)
+    closure = tool_trace.closure(traces, policy.roots, project, written=outputs)
+    return result, closure, outputs
+
+
 def run_batch(
     steps: Iterable[Step],
     project: Path,
@@ -420,8 +645,14 @@ def run_batch(
     record_path: Optional[Path] = None,
     plan_name: str = "run",
     layers: Sequence[str] = LAYERS,
+    policy: Optional[ReusePolicy] = None,
 ) -> dict:
-    """Run ``steps`` layer by layer and return (and write) the record."""
+    """Run ``steps`` layer by layer and return (and write) the record.
+
+    With ``policy`` the batch is traced (ADR 0098 amendment 2026-12-01):
+    each step is keyed on what it read, and ``previous`` (one record or
+    several) is reused only under ``traced_reuse``. Without it, a step is
+    reused on its ``step_key`` (a seeded run's own resume)."""
 
     project = Path(project)
     steps = list(steps)
@@ -432,21 +663,35 @@ def run_batch(
     # first step (prepare) is the one that fills it: the directory must
     # exist before any step can start.
     project.mkdir(parents=True, exist_ok=True)
-    reusable = _previous_passes(previous)
+    run_id = uuid.uuid4().hex
+    reusable = _merged_passes(previous) if policy is not None else _previous_passes(previous)
+    traces = bool(getattr(runner, "traces", False))
+    ignore = [] if record_path is None else [Path(record_path), Path(record_path).with_name(Path(record_path).name + ".tmp"),
+                                             output_dir(record_path)]
     recorded = []
     failed_layer = None
     for layer in LAYERS:
         if layer not in layers:
             continue
         for step in (item for item in steps if item.layer == layer):
-            key = step_key(step, project)
+            passed = reusable.get(step.id)
+            if policy is not None:
+                reuse, key = traced_reuse(step, project, policy, passed)
+                key = key or ""
+            else:
+                key = step_key(step, project)
+                reuse = _reusable(step, key, passed, project)
             entry = {"id": step.id, "layer": layer, "argv": list(step.argv), "key": key}
             if failed_layer is not None:
                 entry.update(status=SKIPPED, reason="layer %s failed" % failed_layer)
                 recorded.append(entry)
                 continue
-            if _reusable(step, key, reusable.get(step.id), project):
+            if reuse:
                 entry.update(status=REUSED, reports=_report_hashes(project, step.reports))
+                if policy is not None:
+                    origin = passed.get("reused_from") or {"run": passed.get("_run"), "key": passed.get("key")}
+                    entry.update(basis=passed.get("basis"), closure=passed["closure"], outputs=passed["outputs"],
+                                 reused_from=origin)
                 recorded.append(entry)
                 _timing_reused(step, plan_name, project, key)
                 continue
@@ -458,7 +703,17 @@ def run_batch(
             deadline = step.deadline_s if step.deadline_s is not None else DEFAULT_DEADLINES[layer]
             started = time.time()
             timing_parent = _timing_start(step, plan_name, project, key)
-            result = runner(argv, project, deadline)
+            closure = outputs = None
+            if policy is not None:
+                basis = key_basis(step, project, policy)
+                result, closure, outputs = _trace_step(
+                    policy, project,
+                    lambda overlay: runner(argv, project, deadline, overlay=overlay) if traces
+                    else runner(argv, project, deadline), traces, ignore)
+                key = traced_key(basis, closure)
+                entry.update(key=key, basis=_sha256_bytes(_canonical(basis)), closure=closure, outputs=outputs)
+            else:
+                result = runner(argv, project, deadline)
             status, reason = classify(result)
             if status == PASS and step.verdict_report is not None:
                 verdict = report_verdict(project, step.verdict_report)
@@ -492,6 +747,14 @@ def run_batch(
     overall = HARNESS_FAILURE if HARNESS_FAILURE in statuses else CHECK_FAILURE if CHECK_FAILURE in statuses else PASS
     record = {"schema_version": SCHEMA_VERSION, "kind": RECORD_KIND, "plan": plan_name, "status": overall,
               "failed_layer": failed_layer, "steps": recorded}
+    if policy is not None:
+        from workshop.make import tool_trace
+
+        # What the batch left of every file a step wrote: a later batch
+        # reuses a step only while its outputs are still these bytes.
+        written = sorted({name for item in recorded for name in (item.get("outputs") or {})})
+        record.update(run_id=run_id, finished_ns=time.time_ns(),
+                      outputs_final={name: tool_trace.sha256_file(project / name) for name in written})
     if record_path is not None:
         write_record(record_path, record)
     return record

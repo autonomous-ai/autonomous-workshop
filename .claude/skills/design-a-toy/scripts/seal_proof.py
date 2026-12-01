@@ -129,6 +129,7 @@ Exit 0 on success, 1 on a refusal, 2 on a usage error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import importlib.util
@@ -261,7 +262,7 @@ def check_step_bytes(proof: Path, contract: Path, record: dict) -> None:
 # an edit in the checkout cannot reach a running seal, so nothing is
 # refused for it.
 TOOLS_ENV = "WORKSHOP_SEAL_TOOLS"
-TOOL_TREES = ("src", ".claude/skills/design-a-toy", ".agents/product-run", "pyproject.toml")
+TOOL_TREES = ("src", ".claude/skills/design-a-toy", ".agents/product-run", "pyproject.toml", "uv.lock")
 TOOLS_RECORD = Path("measure/seal-tools.json")
 SELF = Path(__file__).resolve().relative_to(ROOT).as_posix()
 CADGEN_SRC = "src/workshop/make/skills/cad/scripts/packages/cadgen/src"
@@ -701,14 +702,23 @@ def dry_run_batch(proof: Path, contract: Path, design_contract: dict, nozzle: fl
         printed_parts=seeded_batch.kit_printed_parts(design_contract),
         tree_loads=seeded_batch.kit_tree_loads(design_contract))
     plan = seeded_batch.design_plan(inputs)
-    if preflight:
-        path = proof / PREFLIGHT_RECORD
-        record = seeded_batch.run_batch(plan, proof, runner=batch_runner(), record_path=path,
-                                        plan_name="design-preflight", layers=seeded_batch.PREFLIGHT_LAYERS)
-    else:
-        path = proof / seeded_batch.RECORD
-        record = seeded_batch.run_batch(plan, proof, runner=batch_runner(), record_path=path, plan_name="design",
-                                        previous=reusable_print_gates(path))
+    # Both commands reuse any proven-deterministic step whose traced key
+    # still holds, from the seal's last record or the preflight's
+    # (ADR 0098 amendment 2026-12-01); a failure is never reused.
+    previous = [record for record in (read_record(proof / seeded_batch.RECORD), read_record(proof / PREFLIGHT_RECORD))
+                if record is not None]
+    with tempfile.TemporaryDirectory(prefix="seal-batch-") as scratch:
+        policy = seeded_batch.seal_policy(sys.executable, contract, trace_root=Path(scratch))
+        with seal_memo(Path(scratch)):
+            if preflight:
+                path = proof / PREFLIGHT_RECORD
+                record = seeded_batch.run_batch(plan, proof, runner=batch_runner(), record_path=path,
+                                                plan_name="design-preflight", layers=seeded_batch.PREFLIGHT_LAYERS,
+                                                previous=previous, policy=policy)
+            else:
+                path = proof / seeded_batch.RECORD
+                record = seeded_batch.run_batch(plan, proof, runner=batch_runner(), record_path=path,
+                                                plan_name="design", previous=previous, policy=policy)
     if record["status"] != seeded_batch.PASS:
         # Each failing step's whole output is kept beside the record (#396):
         # the quote is its end, the file every failure it printed.
@@ -729,9 +739,8 @@ def dry_run_batch(proof: Path, contract: Path, design_contract: dict, nozzle: fl
 PREFLIGHT_RECORD = "measure/seal-preflight.json"
 
 
-def reusable_print_gates(path: Path) -> dict | None:
-    """The previous design batch record, holding only its print-gates step:
-    the one step a seal reuses."""
+def read_record(path: Path) -> dict | None:
+    """An earlier batch record of this Proof, or None."""
 
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
@@ -739,8 +748,29 @@ def reusable_print_gates(path: Path) -> dict | None:
         return None
     if not isinstance(previous, dict) or not isinstance(previous.get("steps"), list):
         return None
-    return {**previous, "steps": [item for item in previous["steps"]
-                                  if isinstance(item, dict) and item.get("id") == "print-gates"]}
+    return previous
+
+
+# Where the tools a batch step runs keep the sub-checks they ran in this
+# batch, so a later step's same command on the same bytes is answered from
+# it instead of run again (cad/scripts/seal_memo.py). One batch's only: it
+# lives in the batch's scratch directory and goes with it.
+MEMO_ENV = "WORKSHOP_SEAL_MEMO"
+
+
+@contextlib.contextmanager
+def seal_memo(scratch: Path):
+    memo = scratch / "memo"
+    memo.mkdir()
+    saved = os.environ.get(MEMO_ENV)
+    os.environ[MEMO_ENV] = str(memo)
+    try:
+        yield memo
+    finally:
+        if saved is None:
+            os.environ.pop(MEMO_ENV, None)
+        else:
+            os.environ[MEMO_ENV] = saved
 
 
 def batch_runner():

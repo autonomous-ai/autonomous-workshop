@@ -204,6 +204,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -1843,6 +1844,23 @@ def kit_tree():
     return _KIT_TREE[0]
 
 
+SEAL_MEMO_SCRIPT = Path(__file__).resolve().parents[2] / "cad" / "scripts" / "seal_memo.py"
+
+
+def seal_memo():
+    """cad/scripts/seal_memo.py, which answers a seal batch's repeated kit sub-checks."""
+
+    if "seal_memo" not in _KIT_MODULES and not SEAL_MEMO_SCRIPT.is_file():
+        # A tree without the memo runs every command.
+        _KIT_MODULES["seal_memo"] = types.SimpleNamespace(run=lambda argv, cwd, execute, env: (execute(env), False))
+    if "seal_memo" not in _KIT_MODULES:
+        spec = importlib.util.spec_from_file_location("make_round_seal_memo", SEAL_MEMO_SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _KIT_MODULES["seal_memo"] = module
+    return _KIT_MODULES["seal_memo"]
+
+
 def kit_sheets():
     """The kit_sheets.py module beside this script."""
 
@@ -2352,29 +2370,39 @@ def run(command, *, cwd, log: Path, timeout=TOOL_TIMEOUT_SECONDS, extra_env=None
             raise ValueError("WORKSHOP_GEOMETRY_OPERATION_TIMEOUT must be finite and in (0, 86400]")
         deadline = _GEOMETRY_DEADLINES.setdefault(str(cwd), time.monotonic() + budget)
         timeout = min(operation_timeout, max(0, deadline - time.monotonic()))
-    with tempfile.TemporaryFile() as failures:
-        environment["WORKSHOP_GEOMETRY_FAILURE_FD"] = str(failures.fileno())
-        if timeout == 0:
-            stdout, stderr, code = "", "geometry time allowance exhausted", 3
-        else:
-            process = subprocess.Popen(command, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, start_new_session=True, env=environment, pass_fds=(failures.fileno(),))
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-                code = process.returncode
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as interrupted:
-                if isinstance(interrupted, KeyboardInterrupt) and analysis:
-                    _GEOMETRY_DEADLINES[str(cwd)] = time.monotonic()
+    def execute(run_env: dict) -> tuple:
+        with tempfile.TemporaryFile() as failures:
+            run_env = {**run_env, "WORKSHOP_GEOMETRY_FAILURE_FD": str(failures.fileno())}
+            if timeout == 0:
+                stdout, stderr, code = "", "geometry time allowance exhausted", 3
+            else:
+                process = subprocess.Popen(command, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, start_new_session=True, env=run_env, pass_fds=(failures.fileno(),))
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                stdout, stderr = process.communicate(timeout=5)
-                code = 3 if analysis else 124
-        failures.seek(0)
-        if code == 3 and failures.read(1):
-            code = 124  # an earlier measured failure remains a failure
-    done = subprocess.CompletedProcess(command, code, stdout, stderr)
+                    stdout, stderr = process.communicate(timeout=timeout)
+                    code = process.returncode
+                except (subprocess.TimeoutExpired, KeyboardInterrupt) as interrupted:
+                    if isinstance(interrupted, KeyboardInterrupt) and analysis:
+                        _GEOMETRY_DEADLINES[str(cwd)] = time.monotonic()
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    stdout, stderr = process.communicate(timeout=5)
+                    code = 3 if analysis else 124
+            failures.seek(0)
+            if code == 3 and failures.read(1):
+                code = 124  # an earlier measured failure remains a failure
+        return code, stdout, stderr
+
+    # Inside a seal batch, a kit sub-check an earlier step of the batch
+    # already passed on these bytes is answered from its run (seal_memo).
+    (code, stdout, stderr), replayed = seal_memo().run([str(item) for item in command], Path(cwd), execute,
+                                                       environment)
+    if replayed:
+        stderr = "(answered by this seal's earlier run of the same command on the same bytes: seal_memo)\n" \
+            + (stderr or "")
+    done = subprocess.CompletedProcess(command, code, stdout, stderr or "")
     log.write_text(
         "$ %s\n(%.1fs, exit %d)\n--- stdout\n%s\n--- stderr\n%s"
         % (" ".join(str(c) for c in command), time.monotonic() - started, done.returncode, done.stdout, done.stderr),
