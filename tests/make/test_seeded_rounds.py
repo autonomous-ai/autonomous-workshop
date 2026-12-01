@@ -325,6 +325,49 @@ class SeededComponentRoundTest(unittest.TestCase):
             self.assertIn("build body: ValueError: broken", ended[0]["reason"])
             self.assertFalse((project / "measure/component-rounds/body/r0001").exists())
 
+    def test_a_refused_round_keeps_each_failed_tools_whole_log(self):
+        # Kyoto 2026-12-01: a cadcache worker failed inside gen; the refusal
+        # kept four lines of 80 characters and removed the round, gen's log
+        # with it, so the worker's error was lost. Every failed tool's whole
+        # log now goes to stderr first, where the seeded batch keeps it.
+        import contextlib
+        import io
+        import subprocess
+        from unittest import mock
+
+        worker_error = "\n".join("[cadcache] kitparts:build_item: worker line %d of the real error" % n
+                                  for n in range(60))
+        approved = self._approved()
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._contract_root(tmp)
+            module, calls = self._seeded(approved), []
+            fake = self._fake_run(calls)
+
+            def run(command, **kwargs):
+                if Path(command[1]).name == "gen":
+                    stderr = "[scripts/gen] FAILED: RuntimeError: [cadcache] build failed\n" + worker_error + "\n"
+                    Path(kwargs["log"]).write_text("$ %s\n(1.0s, exit 1)\n--- stdout\n\n--- stderr\n%s"
+                                                   % (" ".join(map(str, command)), stderr), encoding="utf-8")
+                    return subprocess.CompletedProcess(command, 1, "", stderr)
+                done = fake(command, **kwargs)
+                if kwargs.get("log") is not None and not Path(kwargs["log"]).exists():
+                    Path(kwargs["log"]).parent.mkdir(parents=True, exist_ok=True)
+                    Path(kwargs["log"]).write_text("$ x\n(0.1s, exit %d)\n--- stdout\npassing tool\n"
+                                                   % done.returncode, encoding="utf-8")
+                return done
+
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(module, "skills_root", return_value=project), \
+                    mock.patch.object(module, "run", side_effect=run):
+                code = module.main([str(project), "--component", "part_body.step.py", "--seed-nonce", ROOT_NONCE])
+            stderr = err.getvalue()
+            self.assertEqual(code, 2)
+            self.assertIn("(it did not pass its checks)", stderr)
+            self.assertIn(worker_error, stderr)
+            self.assertIn("refused round log gen-body.log", stderr)
+            self.assertNotIn("passing tool", stderr)
+            self.assertFalse((project / "measure/component-rounds/body/r0001").exists())
+
     def test_a_worker_deviation_within_tolerance_is_locked_with_its_diff(self):
         approved = self._approved()
         with tempfile.TemporaryDirectory() as tmp:

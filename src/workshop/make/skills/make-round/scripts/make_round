@@ -181,12 +181,14 @@ failed or pending. Exit 2: the round could not run or the policy refused it.
 from __future__ import annotations
 import os as _cadthreads_os, runpy as _cadthreads_runpy  # noqa: E401,E402
 # Before numpy, build123d or OCP load: this process and every tool it starts get one
-# BLAS/OpenMP/OCCT thread unless the caller set one (cad/scripts/cadthreads.py).
+# BLAS/OpenMP/OCCT thread and one cadcache job, whatever the caller set
+# (cad/scripts/cadthreads.py; Kyoto 2026-12-01: a round's identity must not
+# depend on the launching agent's environment).
 _cadthreads_path = _cadthreads_os.path.join(_cadthreads_os.path.dirname(_cadthreads_os.path.abspath(__file__)), "..", "..", "cad", "scripts", "cadthreads.py")
 # A copy made without its helper runs as before, unpinned.
 _cadthreads = _cadthreads_runpy.run_path(_cadthreads_path) if _cadthreads_os.path.isfile(_cadthreads_path) else None
 if _cadthreads is not None:
-    _cadthreads["pin"](occ=False)
+    (_cadthreads.get("force_env") or _cadthreads["pin_environ"])()
 
 import argparse
 import ast
@@ -2340,6 +2342,8 @@ def run(command, *, cwd, log: Path, timeout=TOOL_TIMEOUT_SECONDS, extra_env=None
     name = Path(command[1]).name if len(command) > 1 else ""
     analysis = name in {"check_thickness", "check_overhang", "check_motion", "check_mesh", "check_envelope"}
     environment = {**os.environ, "CADGEN_WARM": "0", **(extra_env or {})}
+    if _cadthreads is not None and "force_env" in _cadthreads:
+        _cadthreads["force_env"](environment)
     if analysis:
         budget = float(environment.get("WORKSHOP_GEOMETRY_TIMEOUT", "600"))
         if not 0 < budget <= 86400:
@@ -3474,6 +3478,33 @@ def refuse_seed_round(component: str, why: str, detail: str | None = None) -> in
     if detail is not None:
         print("make_round: %s" % detail, file=sys.stderr)
     return 2
+
+
+FAILED_LOG_BYTES = 64000
+_LOG_EXIT = re.compile(r"^\(\d+(?:\.\d+)?s, exit (-?\d+)\)$", re.M)
+
+
+def print_failed_logs(out: Path, stream=None) -> int:
+    """Print to stderr every tool log of round folder ``out`` whose command
+    exited nonzero (``run`` writes each log's exit on its second line), the
+    last FAILED_LOG_BYTES of each, before a refusal removes the folder. The
+    number printed."""
+
+    stream = sys.stderr if stream is None else stream
+    printed = 0
+    for log in sorted(Path(out).rglob("*.log")) if Path(out).is_dir() else ():
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        match = _LOG_EXIT.search(text)
+        if match is None or int(match.group(1)) == 0:
+            continue
+        shown = text if len(text) <= FAILED_LOG_BYTES else "...\n" + text[-FAILED_LOG_BYTES:]
+        print("make_round: refused round log %s (removed with the round):\n%s\nmake_round: end of %s"
+              % (log.relative_to(out).as_posix(), shown.rstrip("\n"), log.name), file=stream)
+        printed += 1
+    return printed
 
 
 def failed_checks(sections: dict, limit: int = 4) -> str:
@@ -7758,6 +7789,10 @@ def make_round(args) -> int:
         if getattr(args, "seed_nonce", None) is not None and not exact_seed:
             # Workshop ADR 0096: the root runs only a round that is the
             # Approved Proof; any deviation is a component-worker's round.
+            # Its folder goes, so every failed tool's whole log goes to
+            # stderr first, where the seeded batch keeps it (Kyoto
+            # 2026-12-01: a cadcache worker's error was lost with the round).
+            print_failed_logs(out)
             shutil.rmtree(out)
             if earlier_step is not None:
                 built_step.write_bytes(earlier_step)

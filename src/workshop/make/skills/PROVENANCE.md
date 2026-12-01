@@ -1,5 +1,40 @@
 # Shared skill provenance
 
+## Workshop-local: cadcache entries are whole, built once and cold-reproducible (2026-12-01)
+
+Kyoto seal r15 bound Component `gion-canal` at identity `4f29d1a1` from cache
+entries that a killed `gen` and the `gen` after it wrote together. The killed
+`gen`'s cadcache worker kept running. Every cold build of the same sources
+gives `c5607aff`, so the seeded run refused the seal.
+
+- `cad` `cadcache.py`:
+  - **One builder per entry.** An `flock` per entry (`<item>-<key>.lock`)
+    lets one process build a missing entry. Every other caller waits, then
+    loads it. A component round's four concurrent builds now build each body
+    once.
+  - **Atomic publish.** The worker writes under names of its own and
+    publishes by rename. The record names the B-rep's sha256, so a record
+    and a B-rep from two builds never load as one entry. Entries written
+    before this change name no B-rep and are rebuilt once.
+  - **Pruning.** It removes only other keys' whole files, never another
+    writer's temporary files.
+  - **Worker lifetime and threads.** A worker dies with its caller
+    (`PR_SET_PDEATHSIG`; it exits if its caller is already gone). It builds
+    on one BLAS/OpenMP/OCCT thread with `CADCACHE_JOBS=1`, whatever its
+    caller's environment says.
+  - **Key.** The key adds the toolchain: Python, OCP and build123d versions,
+    and the bytes of `cad/scripts/*.py` and cadgen's package. It also adds
+    the CAD environment in `CAD_ENV` (`WORKSHOP_FIT_TABLE`, as before).
+  - **Cache folder.** `CADCACHE_DIR` moves the cache.
+- `cad` `cadthreads.py`: `force_env()` sets every thread pin, the OCCT pool
+  and `CADCACHE_JOBS` to 1 over the caller's values.
+- `make-round` `make_round`:
+  - **Forced pins.** It forces those pins on itself and on every tool it
+    starts.
+  - **Kept logs.** A seeded root round it refuses first prints every failed
+    tool's whole log (up to 64 kB each) to stderr. The seeded batch keeps that
+    output beside its record, so the round folder can still be removed.
+
 ## Workshop-local: a kit's STEPs drop pcurves when they read back the same (2026-11-30, ADR 0104 amendment)
 
 - `cad` cadgen `step_export`: `write_xcaf_doc_step_file` and

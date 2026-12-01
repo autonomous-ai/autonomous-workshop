@@ -55,6 +55,23 @@ def pin_environ(environ=None):
     return environ
 
 
+# The cadcache job count a forced environment sets (cadcache.py).
+CADCACHE_JOBS_ENV = "CADCACHE_JOBS"
+
+
+def force_env(environ=None):
+    """Set every thread variable, the OCCT pool and ``CADCACHE_JOBS`` to 1,
+    over whatever the caller set; returns the mapping. make_round and the
+    seeded batch run their CAD this way, so a build's identity never depends
+    on the launching agent's environment (Workshop, Kyoto 2026-12-01)."""
+
+    environ = os.environ if environ is None else environ
+    environ.update(THREAD_ENV)
+    environ[OCC_THREADS_ENV] = "1"
+    environ[CADCACHE_JOBS_ENV] = "1"
+    return environ
+
+
 def child_env(base=None) -> dict:
     """A copy of ``base`` (default: this process's environment), pinned."""
 

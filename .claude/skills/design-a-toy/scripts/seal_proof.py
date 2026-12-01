@@ -62,8 +62,10 @@ Kyoto kit's seals each met one defect 4 to 8 hours in). In order:
    byte check of `features/print_details.py` and the Shared Helper freeze,
    the seed size limits on the STEPs make_round just built, and the spec
    files;
-2. a second, cold build of every Component, refused when its STEP bytes or
-   B-rep identity differ from the first (issue #200);
+2. a second, cold build of every Component, from an empty cadcache,
+   refused when its STEP bytes or B-rep identity differ from the first
+   (issue #200; Kyoto r15 2026-12-01: a seal binds only what its sources
+   cold-build to);
 3. the contract image renders;
 4. the batch: the project dry run, the Shared Helper freeze,
    `verify_project --design --preflight-only` (check_layout, generation,
@@ -215,16 +217,25 @@ def manifest_sha256(files: dict[str, str]) -> str:
     return digest(files)
 
 
+# cad/scripts/cadcache.py: where its entries live instead of the project's
+# own `.cache/cadcache`.
+CADCACHE_DIR_ENV = "CADCACHE_DIR"
+
+
 def identities(proof: Path, contract: Path, *, cold: bool = False) -> dict:
     """make_round --identities-only's record of the Proof. ``cold`` builds
     without the warm cadgen daemon (``CADGEN_WARM``), each Component in a
-    fresh process."""
+    fresh process, and from an empty cadcache (``CADCACHE_DIR`` an empty
+    folder), so no body comes from an entry the sources no longer build
+    (Kyoto r15, 2026-12-01)."""
 
     env = None
-    if cold:
-        env = {key: value for key, value in os.environ.items() if key != "CADGEN_WARM"}
-    done = subprocess.run([sys.executable, str(MAKE_ROUND), str(proof), "--identities-only",
-                           "--contract", str(contract)], capture_output=True, text=True, cwd=ROOT, env=env)
+    with tempfile.TemporaryDirectory(prefix="seal-cold-cadcache-") as empty:
+        if cold:
+            env = {key: value for key, value in os.environ.items() if key != "CADGEN_WARM"}
+            env[CADCACHE_DIR_ENV] = empty
+        done = subprocess.run([sys.executable, str(MAKE_ROUND), str(proof), "--identities-only",
+                               "--contract", str(contract)], capture_output=True, text=True, cwd=ROOT, env=env)
     if done.returncode != 0:
         raise Refusal("make_round --identities-only failed: %s" % (done.stderr.strip() or done.stdout.strip()))
     return json.loads(done.stdout)
@@ -235,7 +246,11 @@ def check_step_bytes(proof: Path, contract: Path, record: dict) -> None:
     bytes differ from the first build's (issue #200, PR #400): the seal
     copies the STEP make_round built into ``approved/`` and refuses one the
     batch rebuilt into other bytes, which the Kyoto kit's r11 met 7.6 h in.
-    A minute per Component here."""
+    The second build reads no cadcache entry (``identities(cold=True)``), so
+    a seal never binds an identity its sources do not cold-build to: Kyoto
+    r15 bound one a killed build's entries made, and its seeded run's cold
+    build refused it. A minute per Component, more for one that caches its
+    bodies (the Kyoto kit about 18 min)."""
 
     again = identities(proof, contract, cold=True)
     moved = []
@@ -246,8 +261,10 @@ def check_step_bytes(proof: Path, contract: Path, record: dict) -> None:
                 moved.append("part_%s.step's %s (%s, then %s)" % (role, key, str(component.get(key))[:12],
                                                                  str(now.get(key))[:12]))
     if moved:
-        raise Refusal("two builds of the same sources wrote different bytes: %s. A seeded run carries the STEP "
-                      "a Component builds by its sha256, so the build must be byte-stable (issue #200); fix the "
+        raise Refusal("two builds of the same sources wrote different bytes: %s. The second built from an empty "
+                      "cadcache. A seeded run carries the STEP a Component builds by its sha256 and builds it "
+                      "cold, so the build must be byte-stable (issue #200); if the Proof's own "
+                      "`.cache/cadcache` holds entries its sources no longer build, delete it, else fix the "
                       "writer or the part file, then seal again" % "; ".join(moved))
 
 

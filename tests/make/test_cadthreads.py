@@ -133,7 +133,9 @@ class SpawnedGenTest(unittest.TestCase):
             self.assertEqual(record.pop("threads"), 1)
             self.assertEqual(set(record.values()), {"1"}, record)
 
-    def test_a_callers_value_reaches_the_spawned_gen(self):
+    def test_a_callers_value_does_not_reach_the_spawned_gen(self):
+        # Kyoto 2026-12-01: make_round pins its CAD to one thread itself; a
+        # round's identity never depends on the launching agent's environment.
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             (project / "part_box.step.py").write_text(GENERATOR)
@@ -144,7 +146,7 @@ class SpawnedGenTest(unittest.TestCase):
 
             records = [json.loads(line) for line in (project / "probe.jsonl").read_text().splitlines()]
         self.assertTrue(records)
-        self.assertEqual({record["OMP_NUM_THREADS"] for record in records}, {"2"})
+        self.assertEqual({record["OMP_NUM_THREADS"] for record in records}, {"1"})
         self.assertEqual({record["OPENBLAS_NUM_THREADS"] for record in records}, {"1"})
 
 
@@ -243,14 +245,23 @@ class WiringTest(unittest.TestCase):
     def test_the_seeded_batch_runs_its_steps_pinned(self):
         from workshop.make import seeded_batch
 
-        given = {"PATH": os.environ.get("PATH", "/bin"), "OMP_NUM_THREADS": "2"}
+        # Kyoto 2026-12-01: forced over the caller's values, CADCACHE_JOBS too.
+        given = {"PATH": os.environ.get("PATH", "/bin"), "OMP_NUM_THREADS": "2", "WORKSHOP_OCC_THREADS": "4",
+                 "CADCACHE_JOBS": "6"}
         env = seeded_batch.thread_pinned(given)
-        self.assertEqual((env["OMP_NUM_THREADS"], env["OPENBLAS_NUM_THREADS"], env["PATH"]),
-                         ("2", "1", given["PATH"]))
+        self.assertEqual((env["OMP_NUM_THREADS"], env["OPENBLAS_NUM_THREADS"], env["WORKSHOP_OCC_THREADS"],
+                          env["CADCACHE_JOBS"], env["PATH"]), ("1", "1", "1", "1", given["PATH"]))
+        self.assertEqual(given["OMP_NUM_THREADS"], "2", "the caller's mapping is not changed")
         result = seeded_batch.environment_runner(given)(
             [sys.executable, "-c", "import os; print(os.environ['OPENBLAS_NUM_THREADS'], "
-                                   "os.environ['OMP_NUM_THREADS'])"], Path.cwd(), 60)
-        self.assertEqual(result.output.split(), ["1", "2"])
+                                   "os.environ['OMP_NUM_THREADS'], os.environ['CADCACHE_JOBS'])"], Path.cwd(), 60)
+        self.assertEqual(result.output.split(), ["1", "1", "1"])
+
+    def test_force_env_overrides_every_pin(self):
+        env = THREADS["force_env"]({"OMP_NUM_THREADS": "9", "WORKSHOP_OCC_THREADS": "9", "CADCACHE_JOBS": "9",
+                                    "PATH": "/bin"})
+        self.assertEqual({key: value for key, value in env.items() if key != "PATH"},
+                         {**THREADS["THREAD_ENV"], "WORKSHOP_OCC_THREADS": "1", "CADCACHE_JOBS": "1"})
 
 
 if __name__ == "__main__":

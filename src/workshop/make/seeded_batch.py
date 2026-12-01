@@ -189,13 +189,15 @@ def subprocess_runner(argv: Sequence[str], cwd: Path, timeout: Optional[float]) 
 
 
 def thread_pinned(environment: Mapping[str, str]) -> dict:
-    """``environment`` with one BLAS/OpenMP/OCCT thread wherever it sets
-    none (cad/scripts/cadthreads.py): every step is a CAD tool."""
+    """A copy of ``environment`` with one BLAS/OpenMP/OCCT thread and one
+    cadcache job, over whatever it set (cad/scripts/cadthreads.py
+    ``force_env``): every step is a CAD tool, and the identities it builds
+    must not depend on the launching agent's environment (Kyoto 2026-12-01)."""
 
     import runpy
 
     pinned = runpy.run_path(str(Path(__file__).with_name("skills") / "cad" / "scripts" / "cadthreads.py"))
-    return pinned["child_env"](environment)
+    return pinned["force_env"](dict(environment))
 
 
 def _run_process(argv: Sequence[str], cwd: Path, timeout: Optional[float],
