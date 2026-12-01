@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -445,6 +446,22 @@ class KitSheetsProjectTest(unittest.TestCase):
         done = subprocess.run([sys.executable, str(SCRIPT), "check", str(self.project)],
                               capture_output=True, text=True, timeout=600)
         return done.returncode, ks.parse_report(done.stdout, done.returncode)
+
+    def run_check_with(self, jobs):
+        env = dict(os.environ, KIT_SHEET_JOBS=str(jobs), WORKSHOP_TIMING_LEDGER="off")
+        done = subprocess.run([sys.executable, str(SCRIPT), "check", str(self.project)],
+                              capture_output=True, text=True, timeout=600, env=env)
+        return done.returncode, done.stdout
+
+    def test_one_process_and_two_print_the_same_report(self):
+        # 2026-12-01: every other Sheet is described in a second process.
+        self.assertEqual(self.run_check_with(2), self.run_check_with(1))
+        self.write_parts(inkwell=(6.0, 6.0, 6.0), split={"B02-cabinet-door"})
+        (self.project / "sheet_C1.py").unlink()
+        (self.project / "sheet_D1.py").write_text("def sheet():\n    raise ValueError('no frame')\n")
+        serial = self.run_check_with(1)
+        self.assertEqual(serial[0], 1)
+        self.assertEqual(self.run_check_with(2), serial)
 
     def test_a_kit_whose_sheets_and_parts_follow_the_rules_passes(self):
         code, report = self.run_check()

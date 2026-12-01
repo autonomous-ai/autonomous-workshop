@@ -89,6 +89,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -113,6 +114,14 @@ AREA_EPS = 0.01
 MIN_THICK, MIN_SHORT, MIN_LONG, MIN_FOOT, MIN_VOLUME = 1.6, 4.0, 8.0, 35.0, 50.0
 SPARE_BELOW_MM = 15.0
 NO_SPARES = "none"               # a tree's owner-approved declaration that the kit ships no spare piece
+
+# How many processes describe the Sheets (2026-12-01): KIT_SHEET_JOBS, 1 for
+# all in this one. Each Sheet's description reads only its own file, so a
+# Sheet described in a second process gives the same entry; the checks run
+# here on every description, in the contract's order. The default stays
+# inside the two CAD processes one agent may run.
+SHEET_JOBS_ENV = "KIT_SHEET_JOBS"
+DEFAULT_SHEET_JOBS = 2
 
 RULE = ("a Sheet file defines sheet() returning {frame: shape, parts: [{id, shape, gates: [{shape, x, y, d}]}]}: "
         "the frame of runners and tags, every Part copy in its print stance on the bed, and each copy's gate "
@@ -674,18 +683,27 @@ def check_project(project: Path, kit: dict | None = None) -> dict:
     declared = {"sheet_%s.py" % sheet["id"] for sheet in sheets}
     for stray in sorted(path.name for path in project.glob("sheet_*.py") if path.name not in declared):
         fails.append("%s is no Sheet of the contract: remove it" % stray)
-    measures, measure_fails = print_measures(project, plan)
-    fails += measure_fails
-    for sheet in sheets:
-        entry = project / ("sheet_%s.py" % sheet["id"])
-        if not entry.is_file():
+    entries = [project / ("sheet_%s.py" % sheet["id"]) for sheet in sheets]
+    present = [entry for entry in entries if entry.is_file()]
+    # Every other present Sheet, from the second, is described in a second
+    # process, started before this one builds the Parts.
+    jobs = sheet_jobs()
+    remote = present[1::2] if jobs > 1 and len(present) > 1 else []
+    helper = SheetDescriber(remote) if remote else None
+    try:
+        measures, measure_fails = print_measures(project, plan)
+        fails += measure_fails
+        described = {entry: describe_safely(entry) for entry in present if entry not in remote}
+        if helper is not None:
+            described.update(helper.result())
+    finally:
+        if helper is not None:
+            helper.close()
+    for sheet, entry in zip(sheets, entries):
+        if not entry.is_file() or entry not in described:
             fails.append("%s is missing: write Sheet %s (%s)" % (entry.name, sheet["id"], RULE))
             continue
-        try:
-            described = describe(entry)
-        except Exception as error:  # noqa: BLE001 - reported as a failure line
-            described = {"kind": KIND, "error": "sheet() failed: %s: %s" % (type(error).__name__, str(error)[:300])}
-        fails += check(described, sheet, measures)
+        fails += check(described[entry], sheet, measures)
     printed = {part: plan.parts[part] for part in plan.printed}
     no_spares = ships_no_spares(kit)
     size_fails, small = part_failures(sheets, printed, plan.totals, measures, no_spares)
@@ -695,6 +713,89 @@ def check_project(project: Path, kit: dict | None = None) -> dict:
     if no_spares:
         report["spares"] = NO_SPARES
     return report
+
+
+def describe_safely(entry: Path) -> dict:
+    """``describe``, a failing ``sheet()`` as its error entry."""
+
+    try:
+        return describe(entry)
+    except Exception as error:  # noqa: BLE001 - reported as a failure line
+        return {"kind": KIND, "error": "sheet() failed: %s: %s" % (type(error).__name__, str(error)[:300])}
+
+
+def sheet_jobs() -> int:
+    raw = os.environ.get(SHEET_JOBS_ENV)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_SHEET_JOBS
+    try:
+        jobs = int(raw)
+    except ValueError:
+        raise ValueError("%s must be a whole number" % SHEET_JOBS_ENV) from None
+    if jobs < 1:
+        raise ValueError("%s must be at least 1" % SHEET_JOBS_ENV)
+    return jobs
+
+
+class SheetDescriber:
+    """One ``kit_sheets.py describe-many`` process describing ``entries``:
+    ``result()`` waits for ``{entry: description}``."""
+
+    def __init__(self, entries: list[Path]) -> None:
+        import subprocess
+        import tempfile
+
+        self.entries = list(entries)
+        self.folder = tempfile.mkdtemp(prefix="kit-sheets-")
+        self.out = os.path.join(self.folder, "described.json")
+        env = dict(os.environ)
+        env.pop(SHEET_JOBS_ENV, None)
+        self.process = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "describe-many", self.out, *map(str, self.entries)],
+            env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno(), close_fds=True,
+            preexec_fn=_dies_with_parent)
+
+    def result(self) -> dict:
+        status = self.process.wait()
+        try:
+            with open(self.out, encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, ValueError):
+            found = {}
+        return {entry: found.get(str(entry)) or
+                {"kind": KIND, "error": "sheet() did not build (kit_sheets.py exit %d)" % status}
+                for entry in self.entries}
+
+    def close(self) -> None:
+        import shutil
+
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _dies_with_parent() -> None:  # pragma: no cover - runs in the child before exec
+    import ctypes
+    import signal
+
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(1, int(signal.SIGKILL), 0, 0, 0)   # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001 - without it the process still ends with its work
+        pass
+
+
+def describe_many(out: str, entries: list[str]) -> int:
+    """``describe-many OUT ENTRY...``: each Sheet's description, by path,
+    written to OUT as each one finishes."""
+
+    found = {}
+    for entry in entries:
+        found[entry] = describe_safely(Path(entry))
+        with open(out + ".part", "w", encoding="utf-8") as handle:
+            json.dump(found, handle, sort_keys=True)
+        os.replace(out + ".part", out)
+    return 0
 
 
 def ships_no_spares(kit) -> bool:
@@ -724,6 +825,8 @@ def parse_report(stdout: str, returncode: int) -> dict:
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) >= 2 and args[0] == "describe-many":
+        return describe_many(args[1], args[2:])
     if len(args) in (2, 4) and args[0] == "check" and (len(args) == 2 or args[2] == "--kit"):
         try:
             kit = json.loads(Path(args[3]).read_text(encoding="utf-8")) if len(args) == 4 else None
@@ -760,4 +863,6 @@ if __name__ == "__main__":
         from workshop.runtime.timing_ledger import script_main
     except Exception:  # noqa: BLE001 - a bare run copy has no ledger
         script_main = None
+    if sys.argv[1:2] == ["describe-many"]:
+        raise SystemExit(main())   # a Sheets check's second process: its parent is timed
     raise SystemExit(main() if script_main is None else script_main('kit_sheets', main))
