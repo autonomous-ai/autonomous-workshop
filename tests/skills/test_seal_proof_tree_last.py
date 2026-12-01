@@ -259,6 +259,9 @@ class ToolSnapshotTest(unittest.TestCase):
                                         "src/workshop/make/skills/LOCK.json",
                                         "src/workshop/make/skills/print-details/scripts/print_details.py"]))
         self.assertFalse(os.access(snapshot / self.module.SELF, os.W_OK))
+        manifest = json.loads((snapshot / self.module.SNAPSHOT_MANIFEST).read_text())
+        self.assertEqual(manifest["files"][self.module.SELF], seal_tests.sha(snapshot / self.module.SELF),
+                         "each file's own hash, for a future per-step key")
         self.assertEqual(len(pin["head"]), 40)
         self.assertFalse(pin["uncommitted"])
 

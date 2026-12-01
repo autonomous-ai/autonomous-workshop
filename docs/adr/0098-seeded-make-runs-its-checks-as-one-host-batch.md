@@ -800,6 +800,13 @@ Four of the five defects were outside the checks #346 ordered:
    - The same tools share one snapshot, so a batch step's argv, and with it
      the print-gates reuse key, is the same from seal to seal.
 
+   - The snapshot's `.seal-tools.json` records each file's sha256 by its
+     checkout-relative path. That keeps it usable as the base of a later
+     reuse key (argv paths normalized to a placeholder, per-step
+     loaded-file hashes instead of one whole-tool sha256;
+     `docs/research/seal-reuse-2026-12-01.md`). No reuse is built here: it
+     needs an owner decision on ADR 0098/0094.
+
    A pull or an edit in the checkout cannot reach a running seal, so
    nothing is refused for it. The venv's third-party packages are not
    copied. A pull does not change them; a `uv sync` during a seal still

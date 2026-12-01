@@ -314,7 +314,7 @@ def tools_home() -> Path:
 def _snapshot_holds(target: Path, digest: str) -> bool:
     try:
         recorded = json.loads((target / SNAPSHOT_MANIFEST).read_text(encoding="utf-8"))
-        return recorded["tools_sha256"] == digest and tools_digest(target, recorded["files"])[0] == digest
+        return recorded["tools_sha256"] == digest and tools_digest(target, list(recorded["files"]))[0] == digest
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -354,8 +354,12 @@ def snapshot_tools(root: Path = ROOT, home: Path | None = None) -> dict:
         if tools_digest(building, names)[0] != digest:
             _remove(building)
             raise Refusal("the tools under %s changed while they were copied; run again" % root)
-        (building / SNAPSHOT_MANIFEST).write_text(json.dumps({"tools_sha256": digest, "files": names}) + "\n",
-                                                  encoding="utf-8")
+        # Each file's own sha256, by its checkout-relative path: what a
+        # future per-step reuse key would hash (the files a step loads,
+        # with the snapshot root as a placeholder), not built yet.
+        (building / SNAPSHOT_MANIFEST).write_text(
+            json.dumps({"tools_sha256": digest, "files": files}, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8")
         for name in (*names, SNAPSHOT_MANIFEST):
             path = building / name
             path.chmod(path.stat().st_mode & ~0o222)
