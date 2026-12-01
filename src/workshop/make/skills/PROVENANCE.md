@@ -1,5 +1,26 @@
 # Shared skill provenance
 
+## Workshop-local: tree steps, print gates and Sheets split over processes (2026-12-01)
+
+- `make-round` `kit_tree.py` splits a scope's steps over at most
+  `KIT_TREE_JOBS` processes (default 2, `--jobs`, `--serial`): this one and
+  a `--steps-worker` child that builds the same bodies, one CAD thread each.
+  The split weighs each step by its time allowance (an insertion 30, a
+  press insertion 210), heaviest first to the least loaded process; the
+  entries are merged in step order and the walls-before-the-base check runs
+  on the merged placements, so the report is the serial one byte for byte.
+- `make-round` `make_round` runs one target's `check_thickness`,
+  `check_overhang` and `check_mesh` in one new `gate_bundle.py` process,
+  which loads each gate once and runs its `main()` with the gate's own argv,
+  file-descriptor stdout and stderr, failure descriptor and exit status; a
+  gate past its time ends the process and the rest start in a fresh one
+  (`MAKE_ROUND_GATE_BUNDLE=0`: a process each, as before). Each gate still
+  reads and tessellates its own Part: a shape keeps the triangulation a gate
+  puts on it, so sharing one could change a later gate.
+- `make-round` `kit_sheets.py check` describes every other present Sheet,
+  from the second, in one `describe-many` child (`KIT_SHEET_JOBS`, default
+  2) and checks every description in contract order.
+
 ## Workshop-local: a kit's STEPs drop pcurves when they read back the same (2026-11-30, ADR 0104 amendment)
 
 - `cad` cadgen `step_export`: `write_xcaf_doc_step_file` and

@@ -259,7 +259,12 @@ component geometry.
   by a renormalized direction (at most 1e-9 mm, recorded as `max_drift_mm`);
   the build's identity stays the round's. A check whose entry defines
   `gen_print_union()` still builds from source. `MAKE_ROUND_JOBS=1` runs the
-  checks one after another.
+  checks one after another. One part's three print gates run in one
+  `gate_bundle.py` process, each with its own output, status, failure
+  descriptor and time allowance (`MAKE_ROUND_GATE_BUNDLE=0`: a process
+  each). A kit's tree check splits its steps over two processes and merges
+  them in step order (`KIT_TREE_JOBS`, `kit_tree.py --serial`); its Sheets
+  are described in two (`KIT_SHEET_JOBS`). Each report is the serial one.
 - Each failing region names its feature: the print-details feature it lies
   on with the line that made it (`band@part_wing.step.py:42`), else the
   nearest B-rep face (`plane@(12,-4,30)`), and how far it is past the limit.
