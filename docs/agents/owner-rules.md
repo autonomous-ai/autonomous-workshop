@@ -617,11 +617,15 @@ have been found in minutes
   Run each separately, since the seal stops at its first failure. Reseal
   only when all pass, never to find the next defect. Why: Kyoto met its
   defects one seal at a time while it waited 17.8 h for one fix.
-- **A builder verifies its fix only on the waiting toy's failing step, plus
-  the fast tier**, measured in minutes, and reports those minutes. Never
-  rerun the whole seal or a whole tree to prove a fix: the reseal itself is
-  that check. Why: one Kyoto fix took 17.8 h because it was proven with four
-  full 3.5 h trees.
+- **A builder verifies a seal fix by rerunning only the exact step that
+  failed** on the waiting toy's Proof: the same command and the same
+  Component or Interface, with the fixed tools. Run no extra fast tier, and
+  do not dry-run the whole seal: the toy agent's checks and the reseal do
+  that. Report the measured minutes. This holds because seal steps are
+  independent; where a step reads an earlier step's output, rerun from that
+  earlier step (the dependency graph is being confirmed in
+  `docs/research/seal-reuse-2026-12-01.md`). Why: one Kyoto fix took
+  17.8 h, proven with four full 3.5 h trees (owner, 2026-12-01).
 
 ## Approvals
 
