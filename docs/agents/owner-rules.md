@@ -619,13 +619,20 @@ have been found in minutes
   defects one seal at a time while it waited 17.8 h for one fix.
 - **A builder verifies a seal fix by rerunning only the exact step that
   failed** on the waiting toy's Proof: the same command and the same
-  Component or Interface, with the fixed tools. Run no extra fast tier, and
-  do not dry-run the whole seal: the toy agent's checks and the reseal do
-  that. Report the measured minutes. This holds because seal steps are
-  independent; where a step reads an earlier step's output, rerun from that
-  earlier step (the dependency graph is being confirmed in
-  `docs/research/seal-reuse-2026-12-01.md`). Why: one Kyoto fix took
-  17.8 h, proven with four full 3.5 h trees (owner, 2026-12-01).
+  Component or Interface, with the fixed tools. It also reruns any step
+  downstream of that one in the seal's serial chains:
+  - Shared Helper freeze, then the Coupled Interface checks;
+  - print gates, then the seal's check of their summary;
+  - final verification, then the packaging check;
+  - identities, then `approved/`, then `APPROVAL.json`, then the wish
+    readiness check.
+
+  For example, a print-gates fix also reruns the summary check. Run no
+  other step, no extra fast tier, and no dry run of the whole seal: the toy
+  agent's checks and the reseal do that. Report the measured minutes. Other
+  seal steps read none of each other's outputs; their order only makes
+  them fail fast (`docs/research/seal-reuse-2026-12-01.md`). Why: one Kyoto
+  fix took 17.8 h, proven with four full 3.5 h trees (owner, 2026-12-01).
 
 ## Approvals
 
