@@ -2411,6 +2411,215 @@ def job_limits() -> dict | None:
     return runpy.run_path(str(path)) if path.is_file() else None
 
 
+# One Part's print gates run in one process (2026-12-01): gate_bundle.py
+# loads check_thickness, check_overhang and check_mesh once and runs each
+# main() in turn, as its own process would, on a Part a round kept as a
+# B-rep bundle. Each gate keeps its own log,
+# stdout, stderr, exit status, failure descriptor and time allowance, so
+# its verdict is the one a process of its own gives. ROUND_GATE_BUNDLE_ENV=0
+# starts one process per gate, as before.
+GATE_BUNDLE_SCRIPT = Path(__file__).resolve().with_name("gate_bundle.py")
+GATE_BUNDLE_ENV = "MAKE_ROUND_GATE_BUNDLE"
+BUNDLED_GATES = ("check_thickness", "check_overhang", "check_mesh")
+GATE_BUNDLE_POLL_SECONDS = 0.05
+
+
+def gate_bundling() -> bool:
+    return os.environ.get(GATE_BUNDLE_ENV, "1").strip() not in ("0", "off", "no", "false")
+
+
+def _bundle_key(job: dict):
+    """What one process may share: the same interpreter, gate scripts,
+    target, directory and environment, a target read from its kept B-rep
+    bundle; None for any other job. A target built from source keeps a
+    process per gate: a build leaves its project's modules loaded."""
+
+    command = job.get("command") or []
+    if len(command) < 3 or Path(command[1]).name not in BUNDLED_GATES or set(job) - {
+            "command", "cwd", "log", "extra_env"} or not (job.get("extra_env") or {}).get(BREP_BUNDLE_ENV):
+        return None
+    return (str(command[0]), str(Path(command[1]).parent), str(command[2]), str(job["cwd"]),
+            json.dumps(job.get("extra_env") or {}, sort_keys=True))
+
+
+def job_units(jobs: list) -> list[list[int]]:
+    """``jobs``' indexes, each run of consecutive print gates on one target
+    as one unit (``run_unit``), every other job a unit of its own."""
+
+    units: list[list[int]] = []
+    last = None
+    for index, job in enumerate(jobs):
+        key = _bundle_key(job) if gate_bundling() else None
+        if key is not None and key == last:
+            units[-1].append(index)
+        else:
+            units.append([index])
+        last = key
+    return units
+
+
+def run_unit(jobs: list) -> list:
+    """The results of one unit's jobs, in order."""
+
+    if len(jobs) == 1:
+        return [run(**jobs[0])]
+    return run_gate_bundle(jobs)
+
+
+def _gate_timeout(job: dict, environment: dict) -> float:
+    """A gate's time allowance as ``run`` sets it when the gate starts."""
+
+    timeout = job.get("timeout", TOOL_TIMEOUT_SECONDS)
+    budget = float(environment.get("WORKSHOP_GEOMETRY_TIMEOUT", "600"))
+    if not 0 < budget <= 86400:
+        raise ValueError("WORKSHOP_GEOMETRY_TIMEOUT must be in (0, 86400]")
+    operation_timeout = float(environment.get("WORKSHOP_GEOMETRY_OPERATION_TIMEOUT", timeout))
+    if not math.isfinite(operation_timeout) or not 0 < operation_timeout <= 86400:
+        raise ValueError("WORKSHOP_GEOMETRY_OPERATION_TIMEOUT must be finite and in (0, 86400]")
+    deadline = _GEOMETRY_DEADLINES.setdefault(str(job["cwd"]), time.monotonic() + budget)
+    return min(operation_timeout, max(0, deadline - time.monotonic()))
+
+
+def _write_log(job: dict, seconds: float, done) -> None:
+    Path(job["log"]).write_text(
+        "$ %s\n(%.1fs, exit %d)\n--- stdout\n%s\n--- stderr\n%s"
+        % (" ".join(str(c) for c in job["command"]), seconds, done.returncode, done.stdout, done.stderr),
+        encoding="utf-8",
+    )
+
+
+def run_gate_bundle(jobs: list) -> list:
+    """``run`` of each print gate in ``jobs`` (one target's), all in one
+    gate_bundle.py process: the same CompletedProcess and log each would
+    give alone. A gate past its time allowance ends the process and gets
+    run's timeout status; the gates after it start in a fresh one."""
+
+    import locale
+
+    encoding = locale.getpreferredencoding(False)
+    job = jobs[0]
+    environment = {**os.environ, "CADGEN_WARM": "0", **(job.get("extra_env") or {})}
+    results: list = [None] * len(jobs)
+    folder = Path(tempfile.mkdtemp(prefix="gate-bundle-"))
+
+    def read(path: Path) -> str:
+        try:
+            with open(path, encoding=encoding) as handle:
+                return handle.read()
+        except OSError:
+            return ""
+
+    try:
+        remaining = list(range(len(jobs)))
+        attempt = 0
+        while remaining:
+            first = remaining[0]
+            started = time.monotonic()
+            if _gate_timeout(jobs[first], environment) == 0:
+                done = subprocess.CompletedProcess(jobs[first]["command"], 3, "",
+                                                   "geometry time allowance exhausted")
+                _write_log(jobs[first], time.monotonic() - started, done)
+                results[first] = done
+                remaining.pop(0)
+                continue
+            attempt += 1
+            here = folder / str(attempt)
+            here.mkdir()
+            failures = {index: tempfile.TemporaryFile() for index in remaining}
+            try:
+                spec = {"cad": str(Path(job["command"][1]).parent), "progress": str(here / "progress"),
+                        "gates": [{"name": Path(jobs[index]["command"][1]).name.removeprefix("check_"),
+                                   "argv": [str(c) for c in jobs[index]["command"][1:]],
+                                   "stdout": str(here / ("%d.out" % index)),
+                                   "stderr": str(here / ("%d.err" % index)),
+                                   "failure_fd": failures[index].fileno()} for index in remaining]}
+                (here / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+                (here / "progress").write_text("", encoding="utf-8")
+                with open(here / "driver.err", "w", encoding="utf-8") as driver_err:
+                    process = subprocess.Popen(
+                        [job["command"][0], str(GATE_BUNDLE_SCRIPT), str(here / "spec.json")],
+                        cwd=str(job["cwd"]), stdout=driver_err, stderr=driver_err, text=True,
+                        start_new_session=True, env=environment,
+                        pass_fds=tuple(handle.fileno() for handle in failures.values()))
+                    begun: dict[int, tuple[float, float]] = {}
+                    finished: dict[int, int] = {}
+                    timed_out = None
+                    try:
+                        while True:
+                            exited = process.poll() is not None
+                            for line in read(here / "progress").splitlines():
+                                word = line.split()
+                                if len(word) >= 2 and word[0] == "start":
+                                    index = remaining[int(word[1])]
+                                    if index not in begun:
+                                        now = time.monotonic()
+                                        begun[index] = (now if begun else started,
+                                                        _gate_timeout(jobs[index], environment))
+                                elif len(word) == 3 and word[0] == "done":
+                                    finished[remaining[int(word[1])]] = int(word[2])
+                            if exited:
+                                break
+                            running = [index for index in begun if index not in finished]
+                            if running:
+                                index = running[0]
+                                since, allowed = begun[index]
+                                if time.monotonic() - since >= allowed:
+                                    timed_out = index
+                                    break
+                            time.sleep(GATE_BUNDLE_POLL_SECONDS)
+                    finally:
+                        if process.poll() is None:
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        process.wait()
+                driver = read(here / "driver.err")
+                last = time.monotonic()
+                order = list(remaining)
+                for index in order:
+                    if index in finished:
+                        code = finished[index]
+                    elif index == timed_out:
+                        code = 3
+                    elif index in begun and timed_out is None:
+                        # The process ended inside this gate: its status, or a crash.
+                        code = process.returncode if process.returncode not in (0, None) else 1
+                        if process.returncode is not None and process.returncode < 0:
+                            code = process.returncode
+                    else:
+                        break   # never started: the next process runs it
+                    failure = failures[index]
+                    failure.seek(0)
+                    if code == 3 and failure.read(1):
+                        code = 124  # an earlier measured failure remains a failure
+                    stderr = read(here / ("%d.err" % index))
+                    if index not in finished and driver:
+                        stderr += driver
+                    done = subprocess.CompletedProcess(jobs[index]["command"], code,
+                                                       read(here / ("%d.out" % index)), stderr)
+                    since = begun.get(index, (started, 0))[0]
+                    ends = [begun[later][0] for later in order if later > index and later in begun]
+                    _write_log(jobs[index], (ends[0] if ends else last) - since, done)
+                    results[index] = done
+                    remaining.remove(index)
+                    if index == timed_out or index not in finished:
+                        break
+                if remaining and remaining[0] == first:
+                    # The driver ended before its first gate: each gate fails as a crash would.
+                    for index in list(remaining):
+                        done = subprocess.CompletedProcess(jobs[index]["command"], 1, "", driver)
+                        _write_log(jobs[index], time.monotonic() - started, done)
+                        results[index] = done
+                        remaining.remove(index)
+            finally:
+                for handle in failures.values():
+                    handle.close()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return results
+
+
 def run_all(jobs: list) -> list:
     """Run independent tool commands, each a ``run`` keyword dict, at the same
     time; their results in the order given. Each keeps its own log and
@@ -2418,11 +2627,14 @@ def run_all(jobs: list) -> list:
 
     if not jobs:
         return []
-    width = min(round_jobs(), len(jobs))
+    units = job_units(jobs)
+    width = min(round_jobs(), len(units))
     if width == 1:
-        return [run(**job) for job in jobs]
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        return list(pool.map(lambda job: run(**job), jobs))
+        done = [run_unit([jobs[i] for i in unit]) for unit in units]
+    else:
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            done = list(pool.map(lambda unit: run_unit([jobs[i] for i in unit]), units))
+    return [result for results in done for result in results]
 
 
 def brep_supported(cad: Path) -> bool:
@@ -7054,8 +7266,10 @@ def _print_gates_only(project: Path, args, cad: Path, parts: list, kit: dict | N
                     role in hosts and paper_error is None, kept):
                 job["extra_env"] = {**job.get("extra_env", {}), **NO_BYTECODE}
                 gate_jobs.append((role, name, gate, job))
-        gate_futures = [start(job) for _role, _name, _gate, job in gate_jobs]
-        checked = [future.result() for future in gate_futures]
+        plain = [job for _role, _name, _gate, job in gate_jobs]
+        gate_futures = [pool.submit(lambda unit=unit: run_unit([plain[i] for i in unit]))
+                        for unit in job_units(plain)]
+        checked = [done for future in gate_futures for done in future.result()]
         # A kit Component whose print_parts() was refused has no final checks
         # (nothing of it is gated): one started before the refusal was known
         # is dropped with what it wrote.
