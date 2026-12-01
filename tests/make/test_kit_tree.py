@@ -566,10 +566,10 @@ class KitTreeInstallTest(unittest.TestCase):
             (cad / "tree" / "kit.json").write_text(json.dumps(sealed_kit()))
             original = kit_tree.run
 
-            def fake_run(project, mode, role, nozzle, geometry=None):
+            def fake_run(project, mode, role, nozzle, geometry=None, jobs=None):
                 layout = LAYOUT if mode != "component" else replace(
                     copy.deepcopy(LAYOUT), "cabinet", "B02-cabinet-door", drop=True)
-                return original(project, mode, role, nozzle, BoxGeometry(layout))
+                return original(project, mode, role, nozzle, BoxGeometry(layout), jobs)
 
             kit_tree.run = fake_run
             try:
@@ -592,8 +592,8 @@ class KitTreeInstallTest(unittest.TestCase):
             kit = sealed_kit()
             kit["assembly_tree"]["steps"][5]["inputs"].append({"id": "P02-jar", "direction": [0, 0, 1]})
             (cad / "tree" / "kit.json").write_text(json.dumps(kit))
-            kit_tree.run = lambda project, mode, role, nozzle, geometry=None: original(
-                project, mode, role, nozzle, BoxGeometry())
+            kit_tree.run = lambda project, mode, role, nozzle, geometry=None, jobs=None: original(
+                project, mode, role, nozzle, BoxGeometry(), jobs)
             try:
                 with unittest.mock.patch("sys.stdout"):
                     self.assertEqual(kit_tree.main([str(cad), "--final"]), 3)

@@ -171,6 +171,7 @@ import importlib.util
 import inspect
 import json
 import math
+import os
 import re
 import sys
 from collections import Counter
@@ -244,6 +245,15 @@ PRESS_SKIN_FACTOR = 2.0
 TREE_MIN_S = 3600.0
 TREE_INSERTION_S = 30.0
 TREE_PRESS_S = 180.0
+# How many processes one tree check splits its steps over (2026-12-01):
+# KIT_TREE_JOBS, or ``--jobs``; 1 runs every step in this process, as
+# before. Each step reads only the fixed bodies of its scope and its own
+# kernel children (#395), so a step gives the same entries in any process;
+# the report is merged in step order and the walls-before-the-base check
+# runs here on the merged placements, so it is byte-identical to a serial
+# run. The default stays inside the two CAD processes one agent may run.
+TREE_JOBS_ENV = "KIT_TREE_JOBS"
+DEFAULT_TREE_JOBS = 2
 # Where the kernel cannot offset a window's cut either, it is shrunk by
 # booleans (CadGeometry.eroded), checked on this many grid points a side.
 PRESS_ERODE_SAMPLES = 6
@@ -796,27 +806,208 @@ def travel_mm(moving_bounds, other_bounds, direction) -> float:
     return max(OUTSIDE_MARGIN_MM, moving_high - other_low + OUTSIDE_MARGIN_MM)
 
 
-def _check(scope: str | None, plan: Plan, geometry, bodies: dict[str, Body], nozzle: float) -> dict:
-    """Every insertion and lead route of one scope against its bodies."""
+STEP_KEYS = ("conditions", "failures", "unverified", "routes", "snaps", "presses", "seats", "holds",
+             "wall_orders", "_placements")
 
-    report = {"conditions": [], "failures": [], "unverified": [], "routes": [], "snaps": [], "presses": [],
-              "seats": [], "holds": [], "wall_orders": [], "_placements": []}
-    for item in plan.steps_in(scope):
-        step = item["id"]
-        involved = sorted(plan.owners(step))
-        wall = plan.wall_mm(involved, nozzle)
-        copies = _copies(plan, scope, step)
-        if item.get("joint") in SWEPT:
-            sequence = {"id": step, "check": "assembly_sequence", "description": item["text"],
-                        "inputs": {"steps": []}}
-            for k in copies:
-                _insert_step(plan, geometry, bodies, item, k, wall, sequence, report)
-            if sequence["inputs"]["steps"]:
-                report["conditions"].append(sequence)
-        for index, lead in enumerate(item.get("leads") or ()):
-            _route(plan, geometry, bodies, item, copies, index, lead, report)
+
+def _check(scope: str | None, plan: Plan, geometry, bodies: dict[str, Body], nozzle: float,
+           worker: dict | None = None, jobs: int = 1) -> dict:
+    """Every insertion and lead route of one scope against its bodies.
+
+    With ``jobs`` above 1 and a ``worker`` (how a fresh process rebuilds
+    these bodies) on a backend that can start one (``start_steps``), the
+    steps are split over at most ``jobs`` processes, this one among them
+    (``split_steps``), and merged back in step order."""
+
+    items = plan.steps_in(scope)
+    groups = [list(range(len(items)))]
+    if jobs > 1 and worker is not None and hasattr(geometry, "start_steps") and len(items) > 1:
+        groups = split_steps([step_weight(plan, scope, item) for item in items], jobs)
+    fallbacks = getattr(geometry, "fallbacks", None)
+    before = len(fallbacks) if fallbacks is not None else 0
+    fragments: dict[int, dict] = {}
+    started = [(group, geometry.start_steps(worker, [items[i]["id"] for i in group], nozzle))
+               for group in groups[1:]]
+    # The first step that raises, as a serial run would meet it: (index, error).
+    failed = None
+    try:
+        for i in groups[0]:
+            seen = len(fallbacks) if fallbacks is not None else 0
+            try:
+                fragments[i] = check_step(scope, plan, geometry, bodies, items[i], nozzle)
+            except Exception as error:  # noqa: BLE001 - raised below if no earlier step raised
+                failed = (i, error)
+                break
+            fragments[i]["fallbacks"] = list(fallbacks[seen:]) if fallbacks is not None else []
+        for group, handle in started:
+            remote, error = handle.result()
+            for i in group:
+                if items[i]["id"] in remote:
+                    fragments[i] = _restored(remote[items[i]["id"]], bodies)
+            if error is not None:
+                index = next(i for i in group if items[i]["id"] == error["step"])
+                if failed is None or index < failed[0]:
+                    failed = (index, _rebuilt(error))
+    finally:
+        for _group, handle in started:
+            handle.close()
+    if failed is not None:
+        raise failed[1]
+    if fallbacks is not None:
+        # Each step's fallbacks in step order, as a serial run appends them.
+        del fallbacks[before:]
+        for i in sorted(fragments):
+            fallbacks += fragments[i]["fallbacks"]
+    report = {key: [] for key in STEP_KEYS}
+    for i in sorted(fragments):
+        for key in STEP_KEYS:
+            report[key] += fragments[i][key]
     _wall_order(plan, geometry, report.pop("_placements"), report)
     return report
+
+
+def check_step(scope: str | None, plan: Plan, geometry, bodies: dict[str, Body], item: dict,
+               nozzle: float) -> dict:
+    """One step's entries (``STEP_KEYS``): its insertions and lead routes.
+    It reads only ``bodies`` and the step, never another step's entries."""
+
+    report = {key: [] for key in STEP_KEYS}
+    step = item["id"]
+    involved = sorted(plan.owners(step))
+    wall = plan.wall_mm(involved, nozzle)
+    copies = _copies(plan, scope, step)
+    if item.get("joint") in SWEPT:
+        sequence = {"id": step, "check": "assembly_sequence", "description": item["text"],
+                    "inputs": {"steps": []}}
+        for k in copies:
+            _insert_step(plan, geometry, bodies, item, k, wall, sequence, report)
+        if sequence["inputs"]["steps"]:
+            report["conditions"].append(sequence)
+    for index, lead in enumerate(item.get("leads") or ()):
+        _route(plan, geometry, bodies, item, copies, index, lead, report)
+    return report
+
+
+def step_weight(plan: Plan, scope: str | None, item: dict) -> float:
+    """A step's share of its tree's time, as ``tree_seconds`` allows it:
+    each insertion, each press insertion more, and each lead route."""
+
+    copies = len(_copies(plan, scope, item["id"]))
+    weight = 0.0
+    if item.get("joint") in SWEPT:
+        for entry in plan.inputs[item["id"]][1:]:
+            weight += copies * int(entry.get("count", 1)) * (
+                TREE_INSERTION_S + (TREE_PRESS_S if entry.get("press_mm") else 0.0))
+    return weight + TREE_INSERTION_S * len(item.get("leads") or ())
+
+
+def split_steps(weights: list[float], jobs: int) -> list[list[int]]:
+    """The step indexes each of at most ``jobs`` processes checks: the
+    heaviest step first, each to the least loaded process (the lower one on
+    a tie), each group in step order. Steps that weigh nothing go to the
+    first group. It depends only on the weights, never on timing."""
+
+    groups: list[list[int]] = [[] for _ in range(max(1, min(jobs, sum(1 for w in weights if w > 0))))]
+    load = [0.0] * len(groups)
+    for i in sorted(range(len(weights)), key=lambda i: (-weights[i], i)):
+        j = 0 if weights[i] <= 0 else min(range(len(groups)), key=lambda j: (load[j], j))
+        groups[j].append(i)
+        load[j] += weights[i]
+    return [sorted(group) for group in groups if group]
+
+
+def tree_jobs(value=None) -> int:
+    """How many processes a tree check splits its steps over: ``value``,
+    else KIT_TREE_JOBS, else DEFAULT_TREE_JOBS."""
+
+    raw = value if value is not None else os.environ.get(TREE_JOBS_ENV)
+    if raw is None or raw == "":
+        return DEFAULT_TREE_JOBS
+    try:
+        jobs = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be a whole number" % TREE_JOBS_ENV) from None
+    if jobs < 1:
+        raise ValueError("%s must be at least 1" % TREE_JOBS_ENV)
+    return jobs
+
+
+def _portable(fragment: dict) -> dict:
+    """A step's entries as JSON: each placement's bodies by their keys."""
+
+    out = {key: value for key, value in fragment.items() if key != "_placements"}
+    out["_placements"] = [{"step": placed["step"], "input": placed["input"], "body": placed["body"].key,
+                           "direction": list(placed["direction"]),
+                           "before": [body.key for body in placed["before"]]}
+                          for placed in fragment["_placements"]]
+    return json.loads(json.dumps(out, sort_keys=True))
+
+
+def _restored(fragment: dict, bodies: dict[str, Body]) -> dict:
+    """A step's entries from another process, its placements on ``bodies``."""
+
+    out = dict(fragment)
+    out["_placements"] = [{"step": placed["step"], "input": placed["input"], "body": bodies[placed["body"]],
+                           "direction": tuple(placed["direction"]),
+                           "before": [bodies[key] for key in placed["before"]]}
+                          for placed in fragment["_placements"]]
+    return out
+
+
+def scope_bodies(plan: Plan, geometry, worker: dict) -> dict[str, Body]:
+    """The bodies a tree check of ``worker``'s scope reads, built as
+    ``check_component`` or ``check_assembly`` builds them."""
+
+    if worker["mode"] == "component":
+        return keyed(plan, worker["role"], geometry.component(worker["role"], int(worker["instance"])))
+    bodies: dict[str, Body] = {}
+    for role in sorted(plan.component_parts):
+        for instance in range(1, int(plan.geometries[role]["count"]) + 1):
+            bodies.update(keyed(plan, role, geometry.component(role, instance), instance))
+    return bodies
+
+
+def run_steps(plan: Plan, geometry, worker: dict, steps: list[str], nozzle: float) -> tuple[dict, dict | None]:
+    """``({step id: entries}, error)`` of ``steps`` in a process of their
+    own: what ``check_step`` gives there, with that step's fallbacks, up to
+    the first step that raises; ``error`` names it, its exception's type and
+    message (``_rebuilt``), or is None."""
+
+    scope = worker["role"] if worker["mode"] == "component" else None
+    bodies = scope_bodies(plan, geometry, worker)
+    fallbacks = getattr(geometry, "fallbacks", None)
+    found = {}
+    for step in steps:
+        seen = len(fallbacks) if fallbacks is not None else 0
+        try:
+            fragment = check_step(scope, plan, geometry, bodies, plan.step[step], nozzle)
+        except Exception as error:  # noqa: BLE001 - the parent raises it as a serial run would
+            try:
+                args = json.loads(json.dumps(list(error.args)))
+            except (TypeError, ValueError):
+                args = [str(error)]
+            return found, {"step": step, "type": type(error).__name__, "message": str(error), "args": args}
+        fragment["fallbacks"] = list(fallbacks[seen:]) if fallbacks is not None else []
+        found[step] = _portable(fragment)
+    return found, None
+
+
+def _rebuilt(error: dict) -> Exception:
+    """A step worker's exception here: the built-in exception of its type,
+    else one of its name, with its message, so the command line reports and
+    exits as a serial run does."""
+
+    import builtins
+
+    kind = getattr(builtins, error["type"], None)
+    if isinstance(kind, type) and issubclass(kind, Exception):
+        try:
+            rebuilt = kind(*error.get("args", [error["message"]]))
+            if str(rebuilt) == error["message"]:
+                return rebuilt
+        except Exception:  # noqa: BLE001 - a type that takes other arguments
+            pass
+    return type(error["type"], (RuntimeError,), {"__str__": lambda self: error["message"]})(error["message"])
 
 
 def _copies(plan: Plan, scope: str | None, step: str) -> list[int]:
@@ -1479,7 +1670,7 @@ def tree_seconds(load: dict) -> float:
     return TREE_MIN_S + TREE_INSERTION_S * load["insertions"] + TREE_PRESS_S * load["presses"]
 
 
-def check_component(plan: Plan, geometry, role: str, nozzle: float) -> dict:
+def check_component(plan: Plan, geometry, role: str, nozzle: float, jobs: int = 1) -> dict:
     """Everything one Component's round checks: its bodies against its
     leaves, their colours, and every step and route wholly inside it."""
 
@@ -1500,7 +1691,8 @@ def check_component(plan: Plan, geometry, role: str, nozzle: float) -> dict:
         report["failures"] += colour_failures(plan, bodies)
         if slips:
             continue
-        checked = _check(role, plan, geometry, keyed(plan, role, bodies), nozzle)
+        checked = _check(role, plan, geometry, keyed(plan, role, bodies), nozzle,
+                         {"mode": "component", "role": role, "instance": instance}, jobs)
         for key in ("conditions", "failures", "unverified", "routes", "snaps", "presses", "seats", "holds",
                     "wall_orders"):
             report[key] += checked[key]
@@ -1510,7 +1702,7 @@ def check_component(plan: Plan, geometry, role: str, nozzle: float) -> dict:
     return report
 
 
-def check_assembly(plan: Plan, geometry, nozzle: float, *, reconcile_all: bool = False) -> dict:
+def check_assembly(plan: Plan, geometry, nozzle: float, *, reconcile_all: bool = False, jobs: int = 1) -> dict:
     """The checks across Components: every placed instance, then every step
     and route that spans Components. ``reconcile_all`` (final verification)
     also reconciles and colour-checks every Component."""
@@ -1539,7 +1731,7 @@ def check_assembly(plan: Plan, geometry, nozzle: float, *, reconcile_all: bool =
                 report["failures"].append(slip_failure(slip))
             bodies.update(keyed(plan, role, built, instance))
     if not report["defects"] and not report["slips"]:
-        checked = _check(None, plan, geometry, bodies, nozzle)
+        checked = _check(None, plan, geometry, bodies, nozzle, {"mode": "assembly"}, jobs)
         for key in ("conditions", "failures", "unverified", "routes", "snaps", "presses", "seats", "holds",
                     "wall_orders"):
             report[key] += checked[key]
@@ -1772,6 +1964,13 @@ class CadGeometry:
         except ImportError:
             pass
         self.modules = {}
+
+    def start_steps(self, worker: dict, steps: list[str], nozzle: float) -> "StepsWorker":
+        """``steps`` of ``worker``'s scope checked in a fresh process of this
+        script (``--steps-worker``), started now: one CAD thread, pinned as
+        this one is, and ended with this process."""
+
+        return StepsWorker(self.project, worker, steps, nozzle)
 
     def _module(self, role: str):
         if role not in self.modules:
@@ -2534,6 +2733,70 @@ class CadGeometry:
         return {"clear": not blocked, "blocked_by": blocked}
 
 
+class StepsWorker:
+    """One ``kit_tree.py --steps-worker`` process: ``result()`` waits for it
+    and gives ``{step id: entries}``; ``close()`` ends it if it still runs."""
+
+    def __init__(self, project: Path, worker: dict, steps: list[str], nozzle: float) -> None:
+        import subprocess
+        import tempfile
+
+        self.folder = tempfile.mkdtemp(prefix="kit-tree-steps-")
+        self.out = os.path.join(self.folder, "steps.json")
+        spec = os.path.join(self.folder, "spec.json")
+        with open(spec, "w", encoding="utf-8") as handle:
+            json.dump({"project": str(project), "worker": worker, "steps": list(steps), "nozzle": nozzle,
+                       "out": self.out}, handle, sort_keys=True)
+        env = dict(os.environ)
+        env.pop(TREE_JOBS_ENV, None)
+        # Its build's own prints go to stderr: stdout is this process's report.
+        self.process = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--steps-worker", spec], env=env,
+            stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno(), close_fds=True,
+            preexec_fn=_dies_with_parent)
+
+    def result(self) -> tuple[dict, dict | None]:
+        status = self.process.wait()
+        if status != 0:
+            raise RuntimeError("a kit_tree step worker failed (exit %d); its log is on stderr" % status)
+        with open(self.out, encoding="utf-8") as handle:
+            found = json.load(handle)
+        return found["steps"], found.get("error")
+
+    def close(self) -> None:
+        import shutil
+
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _dies_with_parent() -> None:  # pragma: no cover - runs in the child before exec
+    import ctypes
+    import signal
+
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0)
+    except Exception:  # noqa: BLE001 - without it the worker still ends with its job
+        pass
+
+
+def steps_worker(spec_path: str) -> int:
+    """``--steps-worker SPEC``: check the spec's steps and write their entries."""
+
+    spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    project = Path(spec["project"])
+    kit = read_install(project)
+    if kit is None:
+        raise ValueError("the Assembly Tree is not installed in %s" % project)
+    plan = Plan(kit)
+    geometry = CadGeometry(project, {key: int(item["count"]) for key, item in plan.geometries.items()})
+    found, error = run_steps(plan, geometry, spec["worker"], spec["steps"], float(spec["nozzle"]))
+    Path(spec["out"]).write_text(json.dumps({"steps": found, "error": error}, sort_keys=True), encoding="utf-8")
+    return EXIT_PASS
+
+
 def _point(vector) -> str:
     return "(%.1f, %.1f, %.1f)" % (vector.X, vector.Y, vector.Z)
 
@@ -2696,7 +2959,7 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
-def run(project: Path, mode: str, role: str | None, nozzle: float, geometry=None) -> dict:
+def run(project: Path, mode: str, role: str | None, nozzle: float, geometry=None, jobs: int | None = None) -> dict:
     kit = read_install(project)
     if kit is None:
         raise ValueError("the Assembly Tree is not installed: run kit_tree.py --install <cad-project> "
@@ -2707,10 +2970,10 @@ def run(project: Path, mode: str, role: str | None, nozzle: float, geometry=None
     if mode == "component":
         if role not in plan.component_parts:
             raise ValueError("%s is no Component of the Assembly Tree" % role)
-        report = check_component(plan, geometry, role, nozzle)
+        report = check_component(plan, geometry, role, nozzle, tree_jobs(jobs))
         report["defects"] = structure_defects(plan) + report["defects"]
     else:
-        report = check_assembly(plan, geometry, nozzle, reconcile_all=(mode == "final"))
+        report = check_assembly(plan, geometry, nozzle, reconcile_all=(mode == "final"), jobs=tree_jobs(jobs))
     report["tree_sha256"] = tree_digest(kit)
     report["kind"] = REPORT_KIND
     if mode == "final":
@@ -2736,10 +2999,21 @@ def main(argv=None) -> int:
     parser.add_argument("--nozzle", type=float, default=0.4)
     parser.add_argument("--manifest", help="write the compiled check_motion conditions here")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--jobs", type=int, help="split the steps over at most this many processes "
+                        "(default %s, else %d); 1 checks every step in this process" % (TREE_JOBS_ENV,
+                                                                                   DEFAULT_TREE_JOBS))
+    parser.add_argument("--serial", action="store_true", help="the same as --jobs 1")
+    parser.add_argument("--steps-worker", metavar="SPEC", help=argparse.SUPPRESS)
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args(argv)
     if args.self_check:
         return self_check()
+    if args.steps_worker:
+        return steps_worker(args.steps_worker)
+    if args.serial and args.jobs not in (None, 1):
+        parser.error("--serial is --jobs 1")
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be at least 1")
     try:
         if args.install:
             if bool(args.wish) == bool(args.contract):
@@ -2753,7 +3027,7 @@ def main(argv=None) -> int:
         project = Path(args.project)
         selected = "component" if args.component else "final" if args.final else "assembly"
         report = run(project, selected, args.component.removeprefix("part_").removesuffix(".step.py")
-                     if args.component else None, args.nozzle)
+                     if args.component else None, args.nozzle, jobs=1 if args.serial else args.jobs)
     except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
         print("kit_tree: %s" % error, file=sys.stderr)
         return EXIT_USAGE
@@ -2819,4 +3093,6 @@ if __name__ == "__main__":
         from workshop.runtime.timing_ledger import script_main
     except Exception:  # noqa: BLE001 - a bare run copy has no ledger
         script_main = None
+    if "--steps-worker" in sys.argv[1:]:
+        sys.exit(main())   # a split tree check's own worker: its parent is timed
     sys.exit(main() if script_main is None else script_main('kit_tree', main, modes=("--self-check", "--install", "--component", "--assembly", "--final"), default_mode="install"))
