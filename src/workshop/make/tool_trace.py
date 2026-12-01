@@ -34,9 +34,10 @@ from typing import Any, Iterable, Mapping, Optional
 TRACE_ENV = "WORKSHOP_TOOL_TRACE"
 SITE_DIR = Path(__file__).resolve().with_name("tool_trace_site")
 # Proof paths a step's closure and outputs never hold: CAD caches, which are
-# content-keyed by their own tools, and the approved copies a seal writes
-# after its batch.
-EXCLUDED_DIRS = ("__cadgen__", "approved", "__pycache__", ".git")
+# content-keyed (``__cadgen__``, cadcache's ``.cache``), so a hit gives what a
+# rerun on the same cache would, and the approved copies a seal writes after
+# its batch.
+EXCLUDED_DIRS = ("__cadgen__", ".cache", "approved", "__pycache__", ".git")
 # CAD files OCCT reads in native code, which no audit hook sees.
 CAD_SUFFIXES = (".step", ".stp", ".brep")
 _PYTHON = re.compile(r"(^|/)python[0-9.]*$")

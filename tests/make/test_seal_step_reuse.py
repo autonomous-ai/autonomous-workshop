@@ -273,6 +273,22 @@ class DeterminismProofTest(TracedReuseTest):
         self.assertLessEqual(set(seeded_batch.DETERMINISTIC_STEPS), proven)
 
 
+class CadCacheTest(unittest.TestCase):
+    def test_content_keyed_caches_join_no_closure(self):
+        """cadcache's ``.cache`` and ``__cadgen__`` are keyed by what they
+        were built from; a cached B-rep is not a CAD input a kernel reads
+        unseen, and a new one does not invalidate a pass."""
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            for name in (".cache/cadcache/kitparts.build_item/base-1.brep", "__cadgen__/x.brep",
+                         "bought.step"):
+                (project / name).parent.mkdir(parents=True, exist_ok=True)
+                (project / name).write_text("solid")
+            self.assertEqual(tool_trace.project_cad_files(project), ["bought.step"])
+            self.assertEqual(tool_trace.written_since(project, 0), {"bought.step": tool_trace.sha256_file(
+                project / "bought.step")})
+
+
 class TraceSiteTest(unittest.TestCase):
     def test_without_the_trace_variable_it_records_nothing(self):
         import subprocess

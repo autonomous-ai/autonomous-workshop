@@ -9,7 +9,8 @@ timings the step records about itself are taken out (``normalized``).
 A step is deterministic only when both runs pass and agree on all of it.
 
 It runs on a copy, never on a Proof under design: it deletes the copy's
-``__cadgen__`` before each run. Run it with one CAD thread::
+``__cadgen__`` and cadcache's ``.cache`` before each run. Run it with one
+CAD thread and one cadcache job (``CADCACHE_JOBS=1``)::
 
     python -m workshop.make.seal_determinism COPY --contract CONTRACT.md \\
         --nozzle 0.4 --out evidence.json [--kinds tree print-gates ...]
@@ -92,7 +93,8 @@ def _digest(project: Path, outputs: Iterable[str]) -> dict:
 
 
 def _cold(project: Path) -> None:
-    shutil.rmtree(Path(project) / "__cadgen__", ignore_errors=True)
+    for cache in ("__cadgen__", ".cache"):
+        shutil.rmtree(Path(project) / cache, ignore_errors=True)
 
 
 def run_twice(steps: Sequence[seeded_batch.Step], project: Path, policy: seeded_batch.ReusePolicy, *,

@@ -36,7 +36,7 @@ TRACE_ENV = "WORKSHOP_TOOL_TRACE"
 MEMO_TOOLS = ("check_landmarks.py", "kit_tree.py", "kit_sheets.py", "kit_print.py", "kit_manual.py")
 # Variables that decide what such a check does.
 MEMO_ENV_KEYS = ("WORKSHOP_FIT_TABLE", "OMP_NUM_THREADS", "WORKSHOP_OCC_THREADS", "CADGEN_WARM", "PYTHONHASHSEED")
-SKIPPED_DIRS = ("__cadgen__", "__pycache__", ".git", "approved")
+SKIPPED_DIRS = ("__cadgen__", ".cache", "__pycache__", ".git", "approved")
 CAD_SUFFIXES = (".step", ".stp", ".brep")
 
 # What `run` returns: exit code, stdout, stderr (None when not captured).
