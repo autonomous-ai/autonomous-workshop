@@ -42,6 +42,26 @@ fields are in [schemas/run.schema.json](schemas/run.schema.json). `run.json`
 never holds a credential: never read `OPENROUTER_API_KEY` yourself and never
 pass it to a subagent.
 
+## When to use, in Tam's words
+Tam names something hot, or asks for what is trending:
+- "Làm vài concept đang hot từ Internet với kiểu độc lạ, cute để build cad" ("make a few concepts from what's hot online, unusual and cute, to build as CAD"), 11-11
+- "Game gta 6 vừa ra mắt và rất hot, based trên game đó bạn làm concept cho next product" ("GTA 6 just launched and is very hot; base the next product's concepts on it"), 11-21
+- "hãy làm các sản phẩm khác đa dạng… Based trên trending google hiện tại" ("make varied products… based on current Google trends"), 11-22
+- "tôi đang muốn dựng concept mới trên những cái đã thắng lớn" ("I want new concepts based on the big winners"), 11-03 (contest and crowdfunding winners as the trend)
+
+Not for: concepts with no trend source, which go to `brainstorm-concepts`.
+
+## Why each step exists
+| Step | Why |
+|---|---|
+| 1 Trend with dated sources | Trends go stale fast. A dated source proves it is current. |
+| 2 Random personalities | Six different methods stop the six drafts from converging on one idea. |
+| 3 Six drafts in parallel | Separate contexts keep the designers from copying each other. |
+| 4 Gate | Scripts catch format errors. The judgment calls (is the hook countable, is the motion play) need a reader. |
+| 5 Blind round robin | Pairwise blind judging is fairer than one judge ranking six at once. |
+| 6 Winner | The score decides. A tie-break is logged with its reason. |
+| 7 Finish and hand off | Stage 4 is Tam's one visual approval. Nothing is built before it. |
+
 ## Step 1 - Choose the Trend
 
 If the human named a Trend, it is `given`: take it as stated and go to the
@@ -196,3 +216,17 @@ then log `human_approval`. Stage 5 hands the `CONTRACT.md` to `build-a-toy`.
 
 Done when: the human approved the images, `run.json` holds every step from
 the header to `human_approval`, and `build-a-toy` has the contract path.
+
+## Check before you hand off the winner
+1. The winner passes the market check (MakerWorld, Printables, KiwiCo, Etsy, Amazon) and the evidence is in the report. (Why: a trend toy that already sells is a wasted round.)
+2. It has an everyday job or a clear play moment, and it is not a themed skin on a generic object.
+3. The trend shows only through Hidden References: no names, logos or signature colours.
+4. Tam has picked it. The contest winner is a proposal; no build starts on its own.
+
+## Corrections (dated, newest first; Tam's words)
+- 2026-11-23: "Ai kêu bạn build cad cho piano valet vậy?" ("who told you to build CAD for the piano valet?"). A trend round's winner goes to Tam as a proposal. It is never built on my own pick.
+- 2026-11-22 round TR: base trend rounds on current Google trends (Holiday 100) and cite the dated sources. Use smooth three.js concept meshes, never voxel ones ("chán", "boring").
+- 2026-11-22: "ai nhìn vô cũng hiểu ngay ý tưởng từ gì" ("anyone who looks should get the idea right away"). The trend must read at a glance through its Hidden References. 11-21: "GTA 6 nhìn concept chán quá" ("the GTA 6 concepts look so boring"). A trend label alone is not enough.
+- 2026-11-18: "KiwiCo đang bán rồi thì mình làm giống họ để làm gì?" ("KiwiCo already sells it, so why copy them?"). A competitor's format may be borrowed; its product category may not.
+- 2026-11-12: no imagery of "ôm ấp phụ nữ" ("hugging a woman"). Robot, AI and server themes are fine.
+- 2026-11-02: foundry no longer invents concepts (`no_invent`). Trend rounds run only when Tam asks.
