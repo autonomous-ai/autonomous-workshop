@@ -21,6 +21,15 @@ contract and the images in agreement is this skill's job, done by the
 Contract Proof and measurement in Stages 3a and 3b, so that approving the images is the same as approving the
 contract.
 
+## When to use, in Tam's words
+After Tam picks an idea and before anything is built:
+- "lên ý tưởng build cái toy để bàn tensegrity… ask me anything unclear before create concept image" ("come up with a tensegrity desk toy… ask me anything unclear first"), 10-28
+- "tôi cần plan làm trước rồi mới làm concept" ("I need the plan first, then the concepts"), 11-04
+- "khoan chạy v2. lên concept xong đã" ("don't run v2 yet; finish the concept first"), 11-19
+- "Lịch để bàn bạn làm concept trước tôi cần hiểu cơ chế…" ("make the desk calendar concept first; I need to understand the mechanism"), 11-30
+
+He wants unclear points asked first (about 20 times), as numbered questions. He answers "1a; 2.b; 3.a".
+
 ## Lessons
 
 [LESSONS.md](LESSONS.md) holds what earlier designs and builds taught, with
@@ -1594,3 +1603,20 @@ say so and change nothing.
 - It does not read or edit an Inventor's `TASTE.md`, and it does not ask the
   owner to choose an Inventor. The contract names `rowan-vale` unless the
   owner names another.
+
+## Check before Stage 4 (Tam's visual review)
+1. The design keeps every defining trait of the chosen concept image: piece count, build method, and motion or none. (Why: peacock v1.)
+2. The design is original against the market, and the evidence is attached.
+3. There is no gram or price budget, and no mechanism the concept does not show.
+4. Load-bearing items sit on rigid parts, never on a floating or decorative piece.
+5. The design is printable: 256 mm bed, at most 4 Bambu colours, supports allowed, and printed tenons at 0.10–0.15 mm clearance per side.
+
+## Corrections (dated, newest first; Tam's words)
+- 2026-11-23: "không dùng keo mà dùng các khớp, ngàm gắn vào nhau" ("no glue; use joints and snaps that fit together"). Assemble with joints and snaps.
+- 2026-11-22: "cứ làm thoải mái tôi đâu có fix khối lượng bao nhiêu gram..." ("go ahead freely; I never set a gram limit..."). No weight or price budget in specs or contracts.
+- 2026-11-22 round FM: "dễ bị sụp" ("it collapses easily"). The floating piece carries no load.
+- 2026-11-19 peacock: "tôi cần kiểu chi tiết, cầu kỳ từng cộng lông gắn vào như cách con vẹt làm" ("I want it detailed, with every feather attached, the way the macaw is made"). The spec keeps the concept's build method. In an assembly kit, the many separately attached pieces are the point.
+- 2026-11-15: magnets are allowed in toys. Only powered electronics are banned.
+- 2026-11-08 laptop stand: "lẫy gập xuống nguy hiểm. dây xích in 3d không có giữ nổi" ("a folding latch is dangerous; a printed chain can't hold"). Load-bearing toys fold by crank, with no latch and no printed chain.
+- 2026-11-05: a coloured part on a curved host needs a real seat, so it doesn't smear.
+- 2026-10-16: on this VM, CAD for Tam's products is built by `t3d`. Use this skill's grilling, spec and reference stages when a Workshop contract is wanted.

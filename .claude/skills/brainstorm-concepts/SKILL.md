@@ -11,6 +11,29 @@ The human picks by picture, so pictures are the only thing you ask them to
 judge. The skill ends when they mark a concept chosen. It decides no
 dimension, writes no contract and hands nothing off.
 
+## When to use, in Tam's words
+Tam asks for concept images before anything is built:
+- "Tìm concept khác" ("find other concepts"), 10-17
+- "Làm concept thôi chưa build gì hết" ("just make concepts, don't build anything yet"), 10-31
+- "bạn dựng concept đi, based trên topic nào wow, dễ sell, ấn tượng ngay từ lần đầu nhìn thấy" ("set up concepts on a topic that wows, sells easily and impresses at first sight"), 11-09
+- "Làm concept đồ chơi cối xoay gió kiểu lắp ghép nhìn độc lạ đi" ("make concepts for an unusual-looking windmill assembly toy"), 11-28
+
+Often he sends a MakerWorld, Etsy or YouTube link and a style word ("độc lạ" unusual, "cute", "wow", "dễ sell" sells easily).
+Not for: a new toy *from a trend*, which goes to `brainstorm-trend`. Not for building the chosen concept, which goes to `t3d` (see Corrections).
+
+## Why each step exists
+| Step | Why |
+|---|---|
+| Setup: read the facts yourself | Tam's time goes to decisions, not to facts I can look up. |
+| Constraints and the Rejections log | Without them, a rejected element comes back in the next round. |
+| Novelty check before planning | Ideas that already exist cost a round and Tam's trust (round N1, the KiwiCo claw). |
+| Plan: a shared block plus one line per concept | Every image then honours the same constraints, and each concept stays distinct. |
+| Generate in parallel | A round is judged side by side, so all the images must be ready together. |
+| Check every image | The model drifts on counts and solids. A bad picture misleads the pick. |
+| Page and standalone copy | Tam picks from the picture on his phone, so the page must open anywhere. |
+| Notes | The next round is briefed by this round's reaction. |
+| Stop at the pick | Tam picks the concept. A build launched on my own pick was rejected (11-23). |
+
 ## Setup, once per subject
 
 1. **Facts are your job.** Read what exists about the subject yourself: its
@@ -153,3 +176,27 @@ These are what the image model gets wrong, and how to steer it:
   area that must stay so.
 - **Tilted slabs get drawn standing near upright.** Give the height the back
   edge rises, not just an angle.
+
+## Check before you send the round
+Each check catches a mistake Tam has already flagged. Answer each one yes, or fix it first:
+1. **Original?** Each idea was searched on MakerWorld, Printables, KiwiCo, Etsy and Amazon (`t3d.novelty` plus web search, with short 1–3 word queries). The closest match goes into the message. (Why: 3 of 8 in round N1 already existed.)
+2. **Useful?** Each concept has an everyday job, a theme and a one-line story, and the picture shows the item in use. (Why: Tam wants Bridge Dock-style products, not display pieces.)
+3. **Not slop?** None of them is on the /root/taste.md slop list. Each passes the themed-skin test: remove the theme, and a common product must not be left.
+4. **Right method?** The images came from the media gateway (`/root/docs/gen.sh image`) or a three.js page, never the OpenRouter script. The page is under /root/shared-reports/<slug>/.
+5. **Looked at?** Every picture was opened and checked against its concept line, and each flaw is written on its card.
+
+## Corrections (dated, newest first; Tam's words)
+- 2026-11-29 windmill WC: "cối xay gió làm dễ thương kiểu này nè. concept lại đi dùng AI gen cho đẹp" ("make the windmill cute like this; redo the concepts with AI gen so they look nice"). When Tam sends a mood reference, generate AI images in that style. This overrides the three.js default for that subject.
+- 2026-11-28 windmill W: "concept nhìn xấu quá. không có gì hấp dẫn" ("the concepts look really ugly, nothing attractive"). Historical replicas, thin sticks, and an item bolted on all fail. Use chunky, round, saturated forms with one surprise motion each.
+- 2026-11-25: "remeber when i want to create concept you need to seach on amazon to confirm the idea is difference, no where selling it" ("remember: before a concept, search Amazon to confirm nobody sells the idea"). Amazon is part of the check.
+- 2026-11-23: "Ai kêu bạn build cad cho piano valet vậy?" ("who told you to build CAD for the piano valet?"). The round ends at Tam's pick. Never pick a concept and launch its build yourself.
+- 2026-11-22 round FM: "dễ bị sụp" ("it collapses easily"). On floating or tensegrity concepts, the item sits in the rigid base and never on the floating piece.
+- 2026-11-22: "Bạn dùng html, JavaScript vẽ concept đi gen AI image nhìn xấu và không đúng" ("draw the concepts in HTML/JS; the AI images look ugly and wrong"). Draw the concepts as smooth three.js meshes (template /root/shared-reports/trend-concepts/tc.js). Voxel renders were "chán" ("boring"). Vary the category within a round.
+- 2026-11-22: "độc lạ, có chủ đề, story, lại kết hợp sử dụng được" ("unusual, themed, with a story, and also usable"). Every concept gets a real job.
+- 2026-11-18: "KiwiCo đang bán rồi thì mình làm giống họ để làm gì?" ("KiwiCo already sells it, so why copy them?"). Check against the market, not only our own catalogue.
+- 2026-11-09: "lồng nhiều chi tiết vào in sẽ khó hơn và tốn nhựa" ("packing in lots of detail makes it harder to print and uses more plastic"). Detail must do work.
+- 2026-11-02: "Tại sao concept lạ vậy? Không làm kiểu… đặc biệt dễ bán?" ("why are the concepts so strange? why not something special that sells easily?"). Sellable is the goal; strange is not.
+- 2026-10-18: "làm lại concept cho đúng với sản phẩm đang có" ("redo the concepts so they match the existing product"). Add-on concepts match the product they extend.
+- 2026-10-17: "Mấy cái này có tồn tại chưa?" ("do these already exist?"). Run the novelty check before generating anything.
+
+**Note:** the Generate step's OpenRouter script and the Artifact publish in step 5 are superseded on this VM by correction 4 above. Keep them for other hosts.

@@ -13,6 +13,15 @@ contract, or a plain report of why no build conformed.
 Use the vocabulary in `CONTEXT.md`: **Design Contract**, **Conformance**,
 **Requirement Scope**, **Unique Geometry**, **Component** (not "part").
 
+## When to use, in Tam's words
+Tam says "build cad …":
+- "build cad Pixel Crank Oxblood", 11-18
+- "Let's build cad with 4 concepts, run parallel", 11-12
+- "Shoebill tự build cad đi" ("build the shoebill CAD yourself"), 11-24
+
+**Since 2026-10-16 those requests go to text-to-3d-pipeline (`t3d`), not to this skill.** Tam's words: "for now i want to only wroking on the nohope88/text-to-3d-pipeline so remember when i want to build or fix cad".
+Use this skill only for a Workshop toy that already has a Design Contract, or when Tam explicitly names Workshop.
+
 ## The settled run parameters
 
 Every run this skill starts, whether `wish` or `fix`, uses:
@@ -614,3 +623,21 @@ out of budget, with:
   new image paths;
 - what was published, if anything, and how it was confirmed;
 - the Wiki Rules Step 8 pushed upstream, with the commit, or "none".
+
+## Check before you report a build
+1. The build keeps the chosen concept's defining traits: piece count, build method, and motion or none. (Why: the peacock v1 lost its plug-in feathers to gears, and 8 rounds were thrown away.)
+2. It conforms with zero findings, and anything unverified is named as unverified.
+3. Nothing went live: publish, import, price and MakerWorld each need Tam's word.
+4. The report gives VN-time ETAs and the next step Tam must decide, as numbered options.
+
+## Corrections (dated, newest first; Tam's words)
+- 2026-12-01: "chỉ sửa lại chỗ layer… thôi mà?" ("it's only a fix to the layer, isn't it?"). A small fix is a small, fast run, not a full rebuild.
+- 2026-11-23: "nhớ giữ version cũ không touch vào làm version mới" ("keep the old version untouched and make a new version"). Back up v1. A fix is a new version.
+- 2026-11-22: "cứ làm thoải mái tôi đâu có fix khối lượng bao nhiêu gram hay phải dưới 1 pricing nào đâu" ("go ahead freely; I never set a gram limit or a price ceiling"). There is no weight or price budget. Never shrink a design to fit one.
+- 2026-11-22: "Lúc nãy tôi nói bạn tự quyết là cho build cad" ("when I said decide yourself, I meant the CAD build"). How to build or fix is my call. Imports, even drafts, are Tam's call.
+- 2026-11-22: shoebill "dùng blender build cad cho giống với ảnh concept" ("build the CAD in Blender so it matches the concept image"). Organic shapes go through the Blender lane.
+- 2026-11-19 peacock: "tôi đâu muốn có bánh răng chuyển động" ("I never wanted moving gears"). Never add a mechanism the chosen concept does not show.
+- 2026-11-08: a run that hits max rounds with a green gate ships its best-likeness green snapshot.
+- 2026-10-31: "build quá tốn time và token nhưng vẫn không đúng expect" ("the build cost too much time and tokens and still missed"). Diagnose drift early, not after many rounds.
+- 2026-10-25: supports are allowed where a part needs them. Two parallel builds at most, each capped at MemoryMax=7G.
+- 2026-10-16: every "build CAD" or "fix CAD" request goes through text-to-3d-pipeline (`t3d`), not this Workshop loop. This skill is for Workshop toys that already have a Design Contract.
