@@ -1,5 +1,23 @@
 # Shared skill provenance
 
+## Workshop-local: `check_layout` ignores `Compound` container labels in `named_parts()` (2026-12-26)
+
+- **Local patch to upstream `cad` (issue #172).** `cad/scripts/check_layout`'s
+  `named_parts()` counted every `label=` keyword argument and `.label =`
+  assignment, which treated a labeled `Compound(...)` container wrapping two
+  named parts as a third part and falsely failed two-part entries (such as
+  Interface samples under `samples/`) with `unsplit-entry`.
+- `named_part_labels()` now skips `label=` keyword arguments on `Compound(...)`
+  / `*.Compound(...)` calls and `.label =` assignments on variables bound to a
+  `Compound(...)` call, while `named_parts()` keeps returning the count and
+  `unsplit-entry` refusals list the sorted counted labels.
+- Only `cad`'s lock in `LOCK.json` moves; `source_commit` is unchanged.
+  Materialized runs keep their copied bytes until refreshed.
+- Verified: `tests/make/test_check_layout_named_parts.py`,
+  `tests/make/test_check_layout_host_library.py`,
+  `src/workshop/make/skills/cad/scripts/check_layout --self-check`, and
+  `tools/verify_skill_locks.py`.
+
 ## Workshop-local: a kit's STEPs drop pcurves when they read back the same (2026-11-30, ADR 0104 amendment)
 
 - `cad` cadgen `step_export`: `write_xcaf_doc_step_file` and
