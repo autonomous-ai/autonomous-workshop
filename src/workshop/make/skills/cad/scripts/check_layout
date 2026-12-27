@@ -142,32 +142,75 @@ def code_lines(path: Path) -> int:
     return len(live)
 
 
-def named_parts(path: Path) -> int:
-    """Distinct label string literals — an approximation of the named-part count."""
+CONTAINER_CALL_NAMES = {"Compound"}
+
+
+def _is_container_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in CONTAINER_CALL_NAMES
+    if isinstance(func, ast.Attribute):
+        return func.attr in CONTAINER_CALL_NAMES
+    return False
+
+
+def _label_literal(value: ast.AST) -> str | None:
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return value.value
+    if isinstance(value, ast.JoinedStr):
+        rendered = "".join(
+            part.value for part in value.values
+            if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        )
+        return rendered or None
+    return None
+
+
+def named_part_labels(path: Path) -> list[str]:
+    """Distinct non-container label string literals — sorted."""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
     except SyntaxError:
-        return 0
+        return []
+    container_vars: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name) \
+                and _is_container_call(node.value):
+            container_vars.add(node.targets[0].id)
+        elif isinstance(node, ast.AnnAssign) \
+                and isinstance(node.target, ast.Name) \
+                and node.value is not None \
+                and _is_container_call(node.value):
+            container_vars.add(node.target.id)
+
     labels: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.keyword) and node.arg == "label":
-            value = node.value
+        if isinstance(node, ast.Call):
+            if _is_container_call(node):
+                continue
+            for kw in node.keywords:
+                if kw.arg == "label":
+                    literal = _label_literal(kw.value)
+                    if literal is not None:
+                        labels.add(literal)
         elif isinstance(node, ast.Assign) and len(node.targets) == 1 \
                 and isinstance(node.targets[0], ast.Attribute) \
                 and node.targets[0].attr == "label":
-            value = node.value
-        else:
-            continue
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            labels.add(value.value)
-        elif isinstance(value, ast.JoinedStr):
-            rendered = "".join(
-                part.value for part in value.values
-                if isinstance(part, ast.Constant) and isinstance(part.value, str)
-            )
-            if rendered:
-                labels.add(rendered)
-    return len(labels)
+            target_obj = node.targets[0].value
+            if isinstance(target_obj, ast.Name) and target_obj.id in container_vars:
+                continue
+            literal = _label_literal(node.value)
+            if literal is not None:
+                labels.add(literal)
+    return sorted(labels)
+
+
+def named_parts(path: Path) -> int:
+    """Distinct label string literals — an approximation of the named-part count."""
+    return len(named_part_labels(path))
 
 
 def _sha256(path: Path) -> str | None:
@@ -310,7 +353,8 @@ def check(root: Path) -> list[dict]:
 
         for entry in assembly_entries:
             lines = code_lines(entry)
-            labels = named_parts(entry)
+            part_labels = named_part_labels(entry)
+            labels = len(part_labels)
             over_lines = lines > MAX_ENTRY_CODE_LINES
             over_parts = labels > MAX_ENTRY_NAMED_PARTS
             if not (over_lines or over_parts) or part_entries:
@@ -319,7 +363,10 @@ def check(root: Path) -> list[dict]:
             if over_lines:
                 reasons.append(f"{lines} code lines > {MAX_ENTRY_CODE_LINES}")
             if over_parts:
-                reasons.append(f"~{labels} named parts > {MAX_ENTRY_NAMED_PARTS}")
+                reasons.append(
+                    f"~{labels} named parts > {MAX_ENTRY_NAMED_PARTS} "
+                    f"({', '.join(part_labels)})"
+                )
             findings.append({
                 "path": str(entry.relative_to(root)),
                 "rule": "unsplit-entry",
